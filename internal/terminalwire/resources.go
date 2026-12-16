@@ -1,6 +1,7 @@
 package terminalwire
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,7 +12,7 @@ import (
 	"golang.org/x/term"
 )
 
-const maxFileSize = 10 * 1024 * 1024 // 10MB
+const maxSessionSize = 10 * 1024 * 1024
 
 func (c *Client) handleResource(msg Message) error {
 	name, _ := msg["name"].(string)
@@ -27,6 +28,11 @@ func (c *Client) handleResource(msg Message) error {
 		return c.handleStdin(command)
 	case "browser":
 		return c.handleBrowser(params)
+	case "session":
+		if msg["action"] != "command" || command != "load" || params == nil || len(params) != 0 {
+			return c.fail("session", "session unavailable")
+		}
+		return c.loadSession()
 	case "file":
 		return c.handleFile(command, params)
 	case "directory":
@@ -82,8 +88,24 @@ func (c *Client) handleBrowser(params map[string]interface{}) error {
 	return c.succeed("browser", nil)
 }
 
+func (c *Client) loadSession() error {
+	path := filepath.Join(c.storagePath, "session.jwt")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Size() > maxSessionSize {
+		return c.fail("session", "session unavailable")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return c.fail("session", "session unavailable")
+	}
+	return c.succeed("session", string(data))
+}
+
 // file
 func (c *Client) handleFile(command string, params map[string]interface{}) error {
+	if command == "read" {
+		return c.fail("file", "file reads are not supported")
+	}
 	pathStr := expandPath(paramStr(params, "path"))
 
 	if !c.isAllowedPath(pathStr) {
@@ -91,42 +113,31 @@ func (c *Client) handleFile(command string, params map[string]interface{}) error
 	}
 
 	switch command {
-	case "read":
-		info, err := os.Stat(pathStr)
+	case "write", "append":
+		// Ruby's ASCII-8BIT strings arrive as MessagePack bin, not str.
+		var data []byte
+		switch content := params["content"].(type) {
+		case []byte:
+			data = content
+		case string:
+			data = []byte(content)
+		default:
+			return c.fail("file", "file content must be text or binary")
+		}
+
+		flag := os.O_APPEND
+		if command == "write" {
+			flag = os.O_TRUNC
+			if err := os.MkdirAll(filepath.Dir(pathStr), 0755); err != nil {
+				return c.fail("file", err.Error())
+			}
+		}
+		f, err := os.OpenFile(pathStr, flag|os.O_CREATE|os.O_WRONLY, 0644)
 		if err != nil {
 			return c.fail("file", err.Error())
 		}
-		if info.Size() > maxFileSize {
-			return c.fail("file", fmt.Sprintf("file too large: %d bytes (max %d)", info.Size(), maxFileSize))
-		}
-		data, err := os.ReadFile(pathStr)
-		if err != nil {
-			return c.fail("file", err.Error())
-		}
-		return c.succeed("file", string(data))
-	case "write":
-		content, err := fileContent(params)
-		if err != nil {
-			return c.fail("file", err.Error())
-		}
-		if err := os.MkdirAll(filepath.Dir(pathStr), 0755); err != nil {
-			return c.fail("file", err.Error())
-		}
-		if err := os.WriteFile(pathStr, content, 0644); err != nil {
-			return c.fail("file", err.Error())
-		}
-		return c.succeed("file", nil)
-	case "append":
-		content, err := fileContent(params)
-		if err != nil {
-			return c.fail("file", err.Error())
-		}
-		f, err := os.OpenFile(pathStr, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
-		if err != nil {
-			return c.fail("file", err.Error())
-		}
-		defer f.Close()
-		if _, err := f.Write(content); err != nil {
+		_, writeErr := f.Write(data)
+		if err := errors.Join(writeErr, f.Close()); err != nil {
 			return c.fail("file", err.Error())
 		}
 		return c.succeed("file", nil)
@@ -139,7 +150,10 @@ func (c *Client) handleFile(command string, params map[string]interface{}) error
 		_, err := os.Stat(pathStr)
 		return c.succeed("file", err == nil)
 	case "change_mode":
-		mode, _ := params["mode"].(int64)
+		mode, ok := wireInt(params["mode"], 0777)
+		if !ok {
+			return c.fail("file", "mode must be an integer from 0000 to 0777 (octal)")
+		}
 		if err := os.Chmod(pathStr, os.FileMode(mode)); err != nil {
 			return c.fail("file", err.Error())
 		}
@@ -200,18 +214,6 @@ func (c *Client) handleEnvVar(command string, params map[string]interface{}) err
 }
 
 // helpers
-
-func fileContent(params map[string]interface{}) ([]byte, error) {
-	// Ruby's ASCII-8BIT strings arrive as MessagePack bin, not str.
-	switch content := params["content"].(type) {
-	case []byte:
-		return content, nil
-	case string:
-		return []byte(content), nil
-	default:
-		return nil, fmt.Errorf("file content must be text or binary")
-	}
-}
 
 func paramStr(params map[string]interface{}, key string) string {
 	v, _ := params[key].(string)

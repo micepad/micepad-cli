@@ -66,10 +66,12 @@ func main() {
 		os.Exit(1)
 	}
 
-	if err := client.Run(args); err != nil {
+	status, err := client.Run(args)
+	if err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
 		os.Exit(1)
 	}
+	os.Exit(status)
 }
 
 // extractEnvFlag pulls -e NAME or --env NAME from the argument list

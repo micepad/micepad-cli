@@ -4,7 +4,11 @@ Command-line interface for the [Micepad](https://micepad.co) event management pl
 
 ## How It Works
 
-Micepad CLI is a thin client powered by [Terminalwire](https://terminalwire.com). All commands execute on the Micepad server via a WebSocket connection — the CLI itself contains no business logic. This means you always get the latest features without updating the binary.
+Micepad CLI is a thin client powered by [Terminalwire](https://terminalwire.com). Micepad commands run on the server over a WebSocket connection. The CLI handles local configuration, updates, prompts and downloads.
+
+**Upgrade required for [protocol `0.4.0`](docs/protocol.md):** Update your client and use a matching server. Any client can implement the protocol. Compatibility depends on the wire version, not the CLI release number.
+
+File transfers are download-only. Exports can save text or binary files under `~/.micepad/authorities/<authority>/storage/`. After environment selection, command arguments (including path strings) go to the server unchanged. The CLI doesn't open or copy files named by arguments. Prompts and interactive input still work. Only the saved session for the connected server can be loaded, not arbitrary files.
 
 ## Installation
 
@@ -79,7 +83,7 @@ micepad env remove staging
 
 ### Environment variable override
 
-`MICEPAD_URL` still takes highest priority over any configured environment:
+Without an explicit `-e` or `--env` flag, `MICEPAD_URL` overrides the configured environment:
 
 ```bash
 MICEPAD_URL="ws://localhost:3000/terminal" micepad login
@@ -119,7 +123,6 @@ Config is stored at `~/.micepad/config.json`.
 | `micepad pax checkout ID` | Check out a participant |
 | `micepad pax count` | Count participants by status |
 | `micepad pax export` | Export participants to CSV/XLSX |
-| `micepad pax import FILE` | Import participants from CSV/Excel |
 
 #### Filtering participants
 
@@ -138,25 +141,6 @@ micepad pax list --search "john"
 
 # Combine filters
 micepad pax list --status confirmed --checkin not_checked_in --limit 100
-```
-
-#### Importing participants
-
-The CLI automatically copies local files to its sandboxed storage — just pass the file path directly:
-
-```bash
-# Import from CSV/Excel (interactive wizard)
-micepad pax import ~/Downloads/attendees.csv
-
-# Import with options
-micepad pax import attendees.xlsx --group "Speakers" --action add --yes
-
-# Dry run (validate only, no changes)
-micepad pax import attendees.csv --dry-run
-
-# Download import template
-micepad pax import --template
-micepad pax import --template --format xlsx
 ```
 
 ### Groups
