@@ -5,20 +5,20 @@
 
 ## Architecture
 
-The CLI is a thin client. The server drives interactions over WebSocket using Terminalwire. In protocol `0.4.0`, files are download-only. The CLI forwards arguments without local path checks, copying or rewriting. It rejects `file.read` with a failure response even inside storage.
+The CLI is a thin client. The server drives all interactions over WebSocket using the Terminalwire protocol. The client executes resource requests (file read/write, directory operations, stdin/stdout, browser open, env vars) and returns results.
 
 ```
 Server ──[WebSocket]──▶ CLI Client ──▶ Local filesystem, env vars, browser
 ```
 
-The only saved contents returned to the server are its own opaque session. The [wire contract](protocol.md#saved-context) requires a pathless `session.load`; failures disclose neither local paths nor state.
+The client declares **entitlement paths** in the init message, but historically did not enforce them. The server was implicitly trusted.
 
 ## Threat Model
 
 | Direction | Risk Level | Description |
 |-----------|------------|-------------|
-| Server → Client | **Critical** | Trust the configured server: it can load its saved session, write downloads, prompt for input and open web URLs |
-| Client → Server | Low | Rails must validate command arguments and prompt responses |
+| Server → Client | **Critical** | A compromised server can instruct the client to read/write arbitrary files, leak env vars, or open malicious URLs on the user's machine |
+| Client → Server | Low | Standard input validation concerns (CSV injection, oversized payloads) — handled by Rails |
 
 ## Vulnerabilities Found & Fixed
 
@@ -61,15 +61,21 @@ The only saved contents returned to the server are its own opaque session. The [
 
 **File:** `internal/terminalwire/resources.go` — `expandPath()`
 
-### 5. Session Size Limit (Denial of Service)
+### 5. File Size Limit (Denial of Service)
 
-The session loader checks for a regular file of at most 10 MiB before reading. There is no general file read or upload operation.
+**Before:** No size limit on file reads or uploads. A malicious file or server request could cause memory exhaustion.
 
-**File:** `internal/terminalwire/resources.go` — `loadSession()`
+**Fix:** 10 MB limit enforced at three layers:
+- **CLI `handleFile` read:** Checks `os.Stat` size before `os.ReadFile`
+- **CLI `prepareFileArgs`:** Skips files over 10 MB when copying to storage
+- **Server `import_terminal.rb`:** Checks `file_content.bytesize` after reading, rejects with user-friendly message
+- **Server `application_terminal.rb`:** `resolve_file_content` checks `File.size` before reading
+
+**Files:** `resources.go`, `client.go`, `import_terminal.rb`, `application_terminal.rb`
 
 ### 6. Stdin Buffer Loss (Bug, not security)
 
-**Before:** `handleStdin` created a new `bufio.NewReader(os.Stdin)` on every `read_line` call, discarding buffered data. This broke piped answers to consecutive prompts.
+**Before:** `handleStdin` created a new `bufio.NewReader(os.Stdin)` on every `read_line` call, discarding buffered data. This broke piped input (e.g., scripted imports).
 
 **Fix:** Single `bufio.Reader` stored on the `Client` struct, reused across all stdin reads.
 
@@ -84,12 +90,10 @@ Server request
 ┌─────────────────────────────┐
 │ Resource type?              │
 ├─────────────────────────────┤
-│ session                     │
-│  → load, parameters: {}     │──▶ fixed session.jwt only
-├─────────────────────────────┤
-│ file.read                   │──▶ failure
-│ other file/directory        │
+│ file/directory              │
 │  → isAllowedPath()?         │──▶ NO  → "access denied"
+│  → size < 10MB?             │──▶ NO  → "file too large"
+│  → proceed                  │
 ├─────────────────────────────┤
 │ environment_variable        │
 │  → in allowlist?            │──▶ NO  → "access denied"
@@ -109,8 +113,9 @@ Server request
 | TLS enforcement | Mitigated | `wss://` used by default; `MICEPAD_URL` override could use `ws://` for local dev |
 | WebSocket origin validation | Server-side | Ensure server validates WebSocket origin headers |
 | Rate limiting | Server-side | Protect against rapid reconnect or request flooding |
-| Session storage | Local | Protect the per-authority storage directory and its `session.jwt` file |
+| JWT token storage | Acceptable | `session.jwt` stored in `~/.micepad/` with user-only permissions |
 | `MICEPAD_URL` spoofing | User responsibility | A malicious URL connects to a rogue server; user must trust the URL they set |
+| CSV/XLSX injection | Server-side | Server should sanitize imported data before rendering in web UI |
 
 ## Recommendations
 
