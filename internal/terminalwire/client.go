@@ -6,16 +6,28 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"strings"
+	"reflect"
 
 	"github.com/gorilla/websocket"
 	"github.com/vmihailenco/msgpack/v5"
 )
 
-const ProtocolVersion = "0.3.4"
+const ProtocolVersion = "0.4.0"
 
 // Message is the wire format for Terminalwire protocol (MessagePack-encoded maps).
 type Message map[string]interface{}
+
+// MessagePack preserves integer widths. Check the range before narrowing to int.
+func wireInt(value any, max int) (int, bool) {
+	v := reflect.ValueOf(value)
+	if v.CanInt() && v.Int() >= 0 && v.Int() <= int64(max) {
+		return int(v.Int()), true
+	}
+	if v.CanUint() && v.Uint() <= uint64(max) {
+		return int(v.Uint()), true
+	}
+	return 0, false
+}
 
 // Client implements the Terminalwire client protocol over WebSocket.
 type Client struct {
@@ -53,83 +65,44 @@ func Connect(wsURL, programName, programVersion string) (*Client, error) {
 	}, nil
 }
 
-// Run sends the initialization message and enters the main event loop.
-func (c *Client) Run(args []string) error {
+// Run sends the initialization message and returns the server's exit status.
+func (c *Client) Run(args []string) (int, error) {
 	defer c.conn.Close()
 
-	// Copy local file arguments to storage so the server can access them.
-	// This handles the case where users pass file paths directly
-	// (e.g., ~/Downloads/attendees.csv) instead of copying to storage first.
-	args = c.prepareFileArgs(args)
-
 	if err := c.sendInit(args); err != nil {
-		return fmt.Errorf("init: %w", err)
+		return 0, fmt.Errorf("init: %w", err)
 	}
 
 	for {
 		msg, err := c.readMsg()
 		if err != nil {
-			return fmt.Errorf("read: %w", err)
+			return 0, fmt.Errorf("read: %w", err)
 		}
 
-		if done, err := c.dispatch(msg); done {
-			return nil
-		} else if err != nil {
+		event, _ := msg["event"].(string)
+		switch event {
+		case "resource":
+			err = c.handleResource(msg)
+		case "exit":
+			status, ok := wireInt(msg["status"], 255)
+			if !ok {
+				return 0, fmt.Errorf("exit status must be an integer from 0 to 255")
+			}
+			return status, nil
+		default:
+			err = fmt.Errorf("unknown event: %s", event)
+		}
+		if err != nil {
 			fmt.Fprintf(os.Stderr, "handle error: %v\n", err)
 		}
 	}
 }
 
-// prepareFileArgs copies local file arguments into the storage directory so the
-// server can access them via the Terminalwire file resource. For each non-flag
-// argument that resolves to an existing file outside of storage, the file is
-// copied and the argument is replaced with just the filename.
-func (c *Client) prepareFileArgs(args []string) []string {
-	result := make([]string, len(args))
-	copy(result, args)
-
-	for i, arg := range result {
-		if strings.HasPrefix(arg, "-") {
-			continue
-		}
-
-		absPath, err := filepath.Abs(expandPath(arg))
-		if err != nil {
-			continue
-		}
-
-		info, err := os.Stat(absPath)
-		if err != nil || info.IsDir() || info.Size() > 10*1024*1024 {
-			continue
-		}
-
-		if strings.HasPrefix(absPath, c.storagePath) {
-			continue
-		}
-
-		if err := os.MkdirAll(c.storagePath, 0755); err != nil {
-			continue
-		}
-
-		data, err := os.ReadFile(absPath)
-		if err != nil {
-			continue
-		}
-
-		destPath := filepath.Join(c.storagePath, filepath.Base(absPath))
-		if err := os.WriteFile(destPath, data, 0644); err != nil {
-			continue
-		}
-
-		result[i] = filepath.Base(absPath)
-	}
-
-	return result
-}
-
 func (c *Client) sendInit(args []string) error {
-	homeDir, _ := os.UserHomeDir()
-	storagePattern := filepath.Join(homeDir, ".micepad", "authorities", c.authority, "storage", "**/*")
+	if args == nil {
+		args = []string{}
+	}
+	storagePattern := filepath.Join(c.storagePath, "**/*")
 
 	return c.writeMsg(Message{
 		"event": "initialization",
@@ -138,8 +111,8 @@ func (c *Client) sendInit(args []string) error {
 		},
 		"entitlement": map[string]interface{}{
 			"authority":             c.authority,
-			"schemes":              []interface{}{"http", "https"},
-			"paths":                []interface{}{c.storagePath, storagePattern},
+			"schemes":               []interface{}{"http", "https"},
+			"paths":                 []interface{}{c.storagePath, storagePattern},
 			"environment_variables": []interface{}{"TERMINALWIRE_HOME"},
 		},
 		"program": map[string]interface{}{
@@ -148,20 +121,6 @@ func (c *Client) sendInit(args []string) error {
 			"arguments": args,
 		},
 	})
-}
-
-func (c *Client) dispatch(msg Message) (done bool, err error) {
-	event, _ := msg["event"].(string)
-
-	switch event {
-	case "resource":
-		return false, c.handleResource(msg)
-	case "exit":
-		exitWithStatus(msg["status"])
-		return true, nil
-	default:
-		return false, fmt.Errorf("unknown event: %s", event)
-	}
 }
 
 func (c *Client) writeMsg(msg Message) error {
@@ -201,21 +160,4 @@ func (c *Client) fail(name string, reason string) error {
 		"status":   "failure",
 		"response": reason,
 	})
-}
-
-func exitWithStatus(status interface{}) {
-	code := 0
-	switch v := status.(type) {
-	case int64:
-		code = int(v)
-	case uint64:
-		code = int(v)
-	case int8:
-		code = int(v)
-	case uint8:
-		code = int(v)
-	case float64:
-		code = int(v)
-	}
-	os.Exit(code)
 }
