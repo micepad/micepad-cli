@@ -157,6 +157,8 @@ micepad -e alpha pax import --account-id 12 --event-id 34 --file - --prepare < a
 
 `--prepare` pauses before submission. Without it, upload and resume submit when all decisions are resolved. Check the JSON `state`, `warnings`, `error` and `pending`. A `draft` is not queued. Resume with its `draft_id` and any needed `--sheet` or `--columns` decisions (1-based indexes).
 
+**Warning:** Imports can update existing attendees. Blank cells in mapped columns can clear existing values in optional fields. If you match by email, mapping a QR code column can overwrite existing QR codes.
+
 ```bash
 # Example: choose the second sheet and submit if ready
 micepad -e alpha pax import-resume --account-id 12 --event-id 34 --draft-id 56 --sheet 2
