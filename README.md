@@ -170,6 +170,14 @@ micepad -e alpha pax import-resume --account-id 12 --event-id 34 --draft-id 56 -
 micepad -e alpha pax import-status --account-id 12 --event-id 34 --import-id 78
 ```
 
+Status omits `row_errors` by default. After processing, add `--errors-page 1` to list failed rows. Use `--errors-page 2` for the next page, and so on.
+
+```bash
+micepad -e alpha pax import-status --account-id 12 --event-id 34 --import-id 78 --errors-page 1
+```
+
+`row_errors` shows failure reasons with personal data redacted. Row numbers match Studio: the first data row is 1, regardless of its spreadsheet line number. If the import fails, earlier changes may remain.
+
 **Legacy template downloads:** On servers that offer them, use `micepad pax import --template` (optionally with `--format xlsx`). This is separate from the Launchpad workflow.
 
 ### Groups
