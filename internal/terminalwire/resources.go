@@ -77,7 +77,13 @@ const (
 
 // Launchpad validates imports. Locally, only a single literal --file - grants stdin.
 func stdinFor(args []string) stdinMode {
-	if len(args) < 2 || args[0] != "pax" || args[1] != "import" {
+	if len(args) < 2 || args[0] != "pax" {
+		return stdinPrompts
+	}
+	if args[1] == "import-resume" || args[1] == "import-status" {
+		return stdinDisabled
+	}
+	if args[1] != "import" {
 		return stdinPrompts
 	}
 

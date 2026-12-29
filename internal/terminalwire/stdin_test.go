@@ -26,10 +26,12 @@ func TestStdinFor(t *testing.T) {
 			"pax import --file - --file -", "pax import --file - --file=local.xlsx",
 			"pax import --file local.xlsx --file -", "pax import --file=- --file -",
 			"pax import -- --file -", "pax import --file - -- --file -",
+			"pax import-resume --file -", "pax import-status --file -",
 		},
 		stdinPrompts: {
 			"", "login", "pax", "pax list --file -", "pax export --json",
 			"--account pax import --file -", "events list pax import --file -",
+			"pax import-history", "events import-status",
 		},
 	} {
 		for _, command := range commands {
@@ -106,9 +108,28 @@ func TestStdin(t *testing.T) {
 		runCLI(t, bin, upload, dir, exchange{read, "failure", "stdin_read_failed"}, denied)
 	})
 
-	t.Run("draft without upload", func(t *testing.T) {
-		runCLI(t, bin, "pax import --draft-id 42", strings.NewReader("not for upload\n"), denied, line, password)
-	})
+	for _, command := range []string{
+		"pax import --draft-id 42",
+		"pax import-resume --account-id 12 --event-id 34 --draft-id 56 --sheet 2 --prepare",
+		"pax import-status --account-id 12 --event-id 34 --import-id 78",
+	} {
+		t.Run(command, func(t *testing.T) {
+			r, w, err := os.Pipe()
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			const input = "first\nsecond\n"
+			if _, err := w.WriteString(input); err != nil {
+				t.Fatal(err)
+			}
+			w.Close()
+			runCLI(t, bin, command, r, denied, line, password)
+			if left, err := io.ReadAll(r); err != nil || string(left) != input {
+				t.Fatalf("stdin after exit: %d/%d bytes left, err=%v", len(left), len(input), err)
+			}
+		})
+	}
 
 	t.Run("ordinary prompts", func(t *testing.T) {
 		runCLI(t, bin, "login", strings.NewReader("one\ntwo\n"), denied,
