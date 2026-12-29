@@ -82,7 +82,7 @@ func TestStdin(t *testing.T) {
 			exchange{read, "success", data}, denied, line, password)
 	})
 
-	const limit = 10485760
+	const limit = 10 << 20
 	data := bytes.Repeat([]byte{0xff}, limit+1)
 	for _, tc := range []struct {
 		name string
@@ -108,12 +108,18 @@ func TestStdin(t *testing.T) {
 		runCLI(t, bin, upload, dir, exchange{read, "failure", "stdin_read_failed"}, denied)
 	})
 
-	for _, command := range []string{
-		"pax import --draft-id 42",
-		"pax import-resume --account-id 12 --event-id 34 --draft-id 56 --sheet 2 --prepare",
-		"pax import-status --account-id 12 --event-id 34 --import-id 78",
+	blocked := []exchange{denied, line, password}
+	for _, tc := range []struct {
+		command string
+		steps   []exchange
+	}{
+		{upload, nil},
+		{upload + " --prepare", []exchange{line, password}},
+		{"pax import --draft-id 42", blocked},
+		{"pax import-resume --account-id 12 --event-id 34 --draft-id 56 --sheet 2 --prepare", blocked},
+		{"pax import-status --account-id 12 --event-id 34 --import-id 78", blocked},
 	} {
-		t.Run(command, func(t *testing.T) {
+		t.Run("untouched/"+tc.command, func(t *testing.T) {
 			r, w, err := os.Pipe()
 			if err != nil {
 				t.Fatal(err)
@@ -124,7 +130,7 @@ func TestStdin(t *testing.T) {
 				t.Fatal(err)
 			}
 			w.Close()
-			runCLI(t, bin, command, r, denied, line, password)
+			runCLI(t, bin, tc.command, r, tc.steps...)
 			if left, err := io.ReadAll(r); err != nil || string(left) != input {
 				t.Fatalf("stdin after exit: %d/%d bytes left, err=%v", len(left), len(input), err)
 			}
@@ -178,7 +184,9 @@ func runCLI(t *testing.T, bin, command string, input io.Reader, steps ...exchang
 		wantArgs[i] = arg
 	}
 	program := init["program"].(map[string]any)
-	if init["event"] != "initialization" || !reflect.DeepEqual(init["protocol"], map[string]any{"version": "0.4.0"}) || !reflect.DeepEqual(program["arguments"], wantArgs) {
+	if init["event"] != "initialization" ||
+		!reflect.DeepEqual(init["protocol"], map[string]any{"version": "0.4.0"}) ||
+		!reflect.DeepEqual(program["arguments"], wantArgs) {
 		t.Fatalf("unexpected initialization: %v", init)
 	}
 

@@ -26,17 +26,15 @@ func (c *Client) handleResource(msg Message) error {
 	case "stderr":
 		return c.handleIO(os.Stderr, name, command, params)
 	case "stdin":
-		if command == "read_bytes" {
-			if c.stdinMode != stdinUpload || msg["action"] != "command" || params == nil || len(params) != 0 {
-				return c.fail(name, "stdin_unavailable")
-			}
-			c.stdinMode = stdinDisabled
+		if c.stdinMode == stdinUpload && command == "read_bytes" &&
+			msg["action"] == "command" && params != nil && len(params) == 0 {
+			c.stdinMode = stdinDisabled // One attempt, even if the read fails.
 			return c.readImportBytes()
 		}
-		if c.stdinMode != stdinPrompts {
-			return c.fail(name, "stdin_unavailable")
+		if c.stdinMode == stdinPrompts && command != "read_bytes" {
+			return c.handlePrompt(command)
 		}
-		return c.handlePrompt(command)
+		return c.fail(name, "stdin_unavailable")
 	case "browser":
 		return c.handleBrowser(params)
 	case "session":
@@ -75,7 +73,7 @@ const (
 	stdinUpload
 )
 
-// Launchpad validates imports. Locally, only a single literal --file - grants stdin.
+// The server validates import options. Only one literal --file - opts in to upload.
 func stdinFor(args []string) stdinMode {
 	if len(args) < 2 || args[0] != "pax" {
 		return stdinPrompts
