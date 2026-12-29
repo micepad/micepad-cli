@@ -119,7 +119,7 @@ Config is stored at `~/.micepad/config.json`.
 | `micepad pax checkout ID` | Check out a participant |
 | `micepad pax count` | Count participants by status |
 | `micepad pax export` | Export participants to CSV/XLSX |
-| `micepad pax import FILE` | Import participants from CSV/Excel |
+| `micepad pax import --file -` | Import participants from CSV/Excel on stdin |
 
 #### Filtering participants
 
@@ -142,21 +142,10 @@ micepad pax list --status confirmed --checkin not_checked_in --limit 100
 
 #### Importing participants
 
-The CLI automatically copies local files to its sandboxed storage — just pass the file path directly:
+On servers that support attendee imports, pipe or redirect a nonempty CSV, XLS or XLSX file (up to 10 MiB) using `--file -`. Imports never prompt for input. The CLI does not open a file path or stage a local copy.
 
 ```bash
-# Import from CSV/Excel (interactive wizard)
-micepad pax import ~/Downloads/attendees.csv
-
-# Import with options
-micepad pax import attendees.xlsx --group "Speakers" --action add --yes
-
-# Dry run (validate only, no changes)
-micepad pax import attendees.csv --dry-run
-
-# Download import template
-micepad pax import --template
-micepad pax import --template --format xlsx
+micepad pax import --account-id 12 --event-id 34 --file - < attendees.xlsx
 ```
 
 ### Groups

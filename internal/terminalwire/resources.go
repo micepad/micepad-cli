@@ -3,6 +3,7 @@ package terminalwire
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -25,7 +26,17 @@ func (c *Client) handleResource(msg Message) error {
 	case "stderr":
 		return c.handleIO(os.Stderr, name, command, params)
 	case "stdin":
-		return c.handleStdin(command)
+		if command == "read_bytes" {
+			if c.stdinMode != stdinUpload || msg["action"] != "command" || params == nil || len(params) != 0 {
+				return c.fail(name, "stdin_unavailable")
+			}
+			c.stdinMode = stdinDisabled
+			return c.readImportBytes()
+		}
+		if c.stdinMode != stdinPrompts {
+			return c.fail(name, "stdin_unavailable")
+		}
+		return c.handlePrompt(command)
 	case "browser":
 		return c.handleBrowser(params)
 	case "session":
@@ -56,8 +67,54 @@ func (c *Client) handleIO(w *os.File, name, command string, params map[string]in
 	return c.succeed(name, nil)
 }
 
-// stdin
-func (c *Client) handleStdin(command string) error {
+type stdinMode uint8
+
+const (
+	stdinDisabled stdinMode = iota
+	stdinPrompts
+	stdinUpload
+)
+
+// Launchpad validates imports. Locally, only a single literal --file - grants stdin.
+func stdinFor(args []string) stdinMode {
+	if len(args) < 2 || args[0] != "pax" || args[1] != "import" {
+		return stdinPrompts
+	}
+
+	mode := stdinDisabled
+	for i := 2; i < len(args); i++ {
+		switch {
+		case args[i] == "--" || strings.HasPrefix(args[i], "--file="):
+			return stdinDisabled
+		case args[i] == "--file":
+			if mode == stdinUpload || i+1 == len(args) || args[i+1] != "-" {
+				return stdinDisabled
+			}
+			mode = stdinUpload
+		}
+	}
+	return mode
+}
+
+func (c *Client) readImportBytes() error {
+	if term.IsTerminal(int(os.Stdin.Fd())) {
+		return c.fail("stdin", "stdin_unavailable")
+	}
+
+	const maxBytes = 10 << 20
+	data, err := io.ReadAll(io.LimitReader(os.Stdin, maxBytes+1))
+	switch {
+	case err != nil:
+		return c.fail("stdin", "stdin_read_failed")
+	case len(data) == 0:
+		return c.fail("stdin", "stdin_empty")
+	case len(data) > maxBytes:
+		return c.fail("stdin", "stdin_too_large")
+	}
+	return c.succeed("stdin", data)
+}
+
+func (c *Client) handlePrompt(command string) error {
 	switch command {
 	case "read_line":
 		line, err := c.stdinReader.ReadString('\n')
