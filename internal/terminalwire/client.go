@@ -37,6 +37,7 @@ type Client struct {
 	programName    string
 	programVersion string
 	stdinReader    *bufio.Reader
+	stdinMode      stdinMode
 }
 
 // Connect establishes a WebSocket connection to a Terminalwire server.
@@ -68,6 +69,7 @@ func Connect(wsURL, programName, programVersion string) (*Client, error) {
 // Run sends the initialization message and returns the server's exit status.
 func (c *Client) Run(args []string) (int, error) {
 	defer c.conn.Close()
+	c.stdinMode = stdinFor(args)
 
 	if err := c.sendInit(args); err != nil {
 		return 0, fmt.Errorf("init: %w", err)

@@ -4,7 +4,7 @@ Command-line interface for the [Micepad](https://micepad.co) event management pl
 
 ## How It Works
 
-Micepad CLI is a thin client powered by [Terminalwire](https://terminalwire.com). All commands execute on the Micepad server via a WebSocket connection — the CLI itself contains no business logic. This means you always get the latest features without updating the binary.
+Micepad CLI is a thin client powered by [Terminalwire](https://terminalwire.com). Event management commands run on the Micepad server over a WebSocket connection. Available features depend on the server and the capabilities of your CLI.
 
 ## Installation
 
@@ -79,7 +79,7 @@ micepad env remove staging
 
 ### Environment variable override
 
-`MICEPAD_URL` still takes highest priority over any configured environment:
+`MICEPAD_URL` overrides the active environment. An explicit `-e NAME` or `--env NAME` takes precedence over `MICEPAD_URL`. Use a configured name: unknown names fall back to production.
 
 ```bash
 MICEPAD_URL="ws://localhost:3000/terminal" micepad login
@@ -119,7 +119,7 @@ Config is stored at `~/.micepad/config.json`.
 | `micepad pax checkout ID` | Check out a participant |
 | `micepad pax count` | Count participants by status |
 | `micepad pax export` | Export participants to CSV/XLSX |
-| `micepad pax import FILE` | Import participants from CSV/Excel |
+| `micepad -e alpha pax import --account-id A --event-id E --file -` | [Import participants on Launchpad](#importing-participants) |
 
 #### Filtering participants
 
@@ -142,22 +142,43 @@ micepad pax list --status confirmed --checkin not_checked_in --limit 100
 
 #### Importing participants
 
-The CLI automatically copies local files to its sandboxed storage — just pass the file path directly:
+Use a CLI that supports stdin uploads and a Launchpad server with attendee imports enabled. Confirm `alpha` points to Launchpad, then sign in with `micepad -e alpha login`. Look up the account and event IDs and pass both on every import command.
 
 ```bash
-# Import from CSV/Excel (interactive wizard)
-micepad pax import ~/Downloads/attendees.csv
-
-# Import with options
-micepad pax import attendees.xlsx --group "Speakers" --action add --yes
-
-# Dry run (validate only, no changes)
-micepad pax import attendees.csv --dry-run
-
-# Download import template
-micepad pax import --template
-micepad pax import --template --format xlsx
+micepad -e alpha accounts list
+micepad -e alpha events list --account-id 12
 ```
+
+Pipe or redirect a nonempty CSV, XLS or XLSX file (up to 10 MiB). Use exactly one `--file -`, never a path. Imports never prompt; only the upload reads stdin.
+
+```bash
+micepad -e alpha pax import --account-id 12 --event-id 34 --file - --prepare < attendees.xlsx
+```
+
+`--prepare` pauses before submission. Without it, upload and resume submit when all decisions are resolved. Check the JSON `state`, `warnings`, `error` and `pending`. A `draft` is not queued. Resume with its `draft_id` and any needed `--sheet` or `--columns` decisions (1-based indexes).
+
+**Warning:** Imports can update existing attendees. Blank cells in mapped columns can clear existing values in optional fields. If you match by email, mapping a QR code column can overwrite existing QR codes.
+
+```bash
+# Example: choose the second sheet and submit if ready
+micepad -e alpha pax import-resume --account-id 12 --event-id 34 --draft-id 56 --sheet 2
+```
+
+`queued` means accepted, not finished. Poll the returned `import_id` until `completed` or `failed`. If interrupted, check the same ID rather than uploading again.
+
+```bash
+micepad -e alpha pax import-status --account-id 12 --event-id 34 --import-id 78
+```
+
+Status omits `row_errors` by default. After processing, add `--errors-page 1` to list failed rows. Use `--errors-page 2` for the next page, and so on.
+
+```bash
+micepad -e alpha pax import-status --account-id 12 --event-id 34 --import-id 78 --errors-page 1
+```
+
+`row_errors` shows failure reasons with personal data redacted. Row numbers match Studio: the first data row is 1, regardless of its spreadsheet line number. If the import fails, earlier changes may remain.
+
+**Legacy template downloads:** On servers that offer them, use `micepad pax import --template` (optionally with `--format xlsx`). This is separate from the Launchpad workflow.
 
 ### Groups
 
