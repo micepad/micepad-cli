@@ -140,7 +140,7 @@ func extractEnvFlag(args []string) (string, []string, error) {
 var errEnvUsage = errors.New(`Usage:
   micepad env [list|ls]      List environments (★ active)
   micepad env add NAME URL   Add or replace an environment
-  micepad env remove NAME    Remove an inactive custom environment (alias: rm)
+  micepad env remove NAME    Remove an inactive environment or built-in override (alias: rm)
   micepad env use NAME       Switch active environment`)
 
 func handleEnv(cfg *config.Config, selector string, args []string) error {
@@ -163,10 +163,15 @@ func handleEnv(cfg *config.Config, selector string, args []string) error {
 		}
 		message = fmt.Sprintf("Added environment %q → %s", name, args[2])
 	case (args[0] == "remove" || args[0] == "rm") && len(args) == 2:
-		if err := cfg.RemoveEnv(name); err != nil {
+		restored, err := cfg.RemoveEnv(name)
+		if err != nil {
 			return err
 		}
-		message = fmt.Sprintf("Removed environment %q", name)
+		if restored != "" {
+			message = fmt.Sprintf("Removed override for %q; restored %s", name, restored)
+		} else {
+			message = fmt.Sprintf("Removed environment %q", name)
+		}
 	case args[0] == "use" && len(args) == 2:
 		target, err := cfg.Target(name)
 		if err != nil {

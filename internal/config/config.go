@@ -38,36 +38,52 @@ var builtins = map[string]Environment{
 }
 
 func Load() (*Config, error) {
-	cfg := &Config{Environments: maps.Clone(builtins)}
+	// Only omitted fields can default to prod. Explicit null or blank targets must not.
+	file := &struct {
+		CurrentEnv   json.RawMessage        `json:"current_env"`
+		LegacyURL    json.RawMessage        `json:"url"`
+		Environments map[string]Environment `json:"environments"`
+	}{Environments: maps.Clone(builtins)}
 	data, err := os.ReadFile(Path())
-	if os.IsNotExist(err) {
-		cfg.CurrentEnv = "prod"
-		return cfg, nil
-	}
-	if err != nil {
+	if err == nil {
+		if err := json.Unmarshal(data, &file); err != nil {
+			return nil, fmt.Errorf("invalid %s: %w", Path(), err)
+		}
+	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-
-	// Decode over the built-ins so configured URLs (including invalid ones) win.
-	file := &struct {
-		*Config
-		LegacyURL string `json:"url"`
-	}{Config: cfg}
-	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("invalid %s: %w", Path(), err)
-	}
-	if file == nil || cfg.Environments == nil {
+	if file == nil || file.Environments == nil {
 		return nil, fmt.Errorf("invalid configuration in %s", Path())
 	}
-	if file.LegacyURL != "" && cfg.CurrentEnv == "" && maps.Equal(cfg.Environments, builtins) {
-		for name, env := range builtins {
-			if env.URL == file.LegacyURL {
-				cfg.CurrentEnv = name
-				return cfg, nil
-			}
+	var legacy string
+	if file.LegacyURL != nil {
+		if err := json.Unmarshal(file.LegacyURL, &legacy); err != nil {
+			return nil, fmt.Errorf("invalid url in %s: %w", Path(), err)
+		}
+	}
+	cfg := &Config{Environments: file.Environments}
+	switch {
+	case file.CurrentEnv != nil:
+		if err := json.Unmarshal(file.CurrentEnv, &cfg.CurrentEnv); err != nil {
+			return nil, fmt.Errorf("invalid current_env in %s: %w", Path(), err)
+		}
+	case file.LegacyURL != nil:
+		if strings.TrimSpace(legacy) == "" {
+			return nil, fmt.Errorf("invalid legacy url in %s", Path())
 		}
 		cfg.CurrentEnv = "custom"
-		cfg.Environments["custom"] = Environment{URL: file.LegacyURL}
+		for name, env := range builtins {
+			if env.URL == legacy {
+				cfg.CurrentEnv = name
+				break
+			}
+		}
+		if env, exists := cfg.Environments[cfg.CurrentEnv]; exists && env.URL != legacy {
+			return nil, fmt.Errorf("legacy url conflicts with environment %q in %s", cfg.CurrentEnv, Path())
+		}
+		cfg.Environments[cfg.CurrentEnv] = Environment{URL: legacy}
+	default:
+		cfg.CurrentEnv = "prod"
 	}
 	return cfg, nil
 }
@@ -114,10 +130,18 @@ func ParseTarget(name, raw string) (Target, error) {
 	return Target{Name: name, URL: u}, nil
 }
 
-func (c *Config) Target(name string) (Target, error) {
+func (c *Config) Lookup(name string) (Environment, error) {
 	env, ok := c.Environments[name]
 	if !ok {
-		return Target{}, fmt.Errorf("environment %q not found; run 'micepad env' to list environments", name)
+		return Environment{}, fmt.Errorf("environment %q not found; run 'micepad env' to list environments", name)
+	}
+	return env, nil
+}
+
+func (c *Config) Target(name string) (Target, error) {
+	env, err := c.Lookup(name)
+	if err != nil {
+		return Target{}, err
 	}
 	return ParseTarget(name, env.URL)
 }
@@ -130,18 +154,20 @@ func (c *Config) SetURL(name, raw string) error {
 	return nil
 }
 
-func (c *Config) RemoveEnv(name string) error {
-	if _, builtin := builtins[name]; builtin {
-		return fmt.Errorf("cannot remove built-in environment %q; replace its URL with 'micepad env add %s URL'", name, name)
-	}
+func (c *Config) RemoveEnv(name string) (string, error) {
 	if name == c.CurrentEnv {
-		return fmt.Errorf("cannot remove active environment %q — switch first with: micepad env use <name>", name)
+		return "", fmt.Errorf("cannot remove active environment %q — switch first with: micepad env use <name>", name)
 	}
-	if _, ok := c.Environments[name]; !ok {
-		return fmt.Errorf("environment %q not found", name)
+	env, err := c.Lookup(name)
+	if err != nil {
+		return "", err
+	}
+	builtin, ok := builtins[name]
+	if ok && env == builtin {
+		return "", fmt.Errorf("built-in environment %q has no override to remove", name)
 	}
 	delete(c.Environments, name)
-	return nil
+	return builtin.URL, nil
 }
 
 func (c *Config) FormatEnvList() string {
