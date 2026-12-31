@@ -40,11 +40,11 @@ func run(args []string) error {
 	}
 
 	var target config.Target
-	override, set := os.LookupEnv("MICEPAD_URL")
+	override := os.Getenv("MICEPAD_URL")
 	switch {
 	case name == "" && (command == "-v" || command == "--version" || command == "update"):
 		// These local commands don't need a server or a config file.
-	case name == "" && set && command != "configure" && command != "env":
+	case name == "" && override != "" && command != "configure" && command != "env":
 		target, err = config.ParseTarget("MICEPAD_URL override", override)
 	default:
 		var cfg *config.Config
@@ -114,23 +114,26 @@ func extractEnvFlag(args []string) (string, []string, error) {
 			remaining = append(remaining, arg)
 			continue
 		}
+		_, value, inline := strings.Cut(arg, "=")
 		if literal {
-			// Older clients consumed these selectors. Forwarding them can change servers.
+			// Only a trailing bare flag was literal in older clients.
+			if !inline && i+1 == len(args) {
+				return name, append(remaining, arg), nil
+			}
 			return "", nil, fmt.Errorf("put the environment selector before --")
 		}
-		if name != "" {
-			return "", nil, fmt.Errorf("specify only one environment with -e or --env")
-		}
-		_, value, inline := strings.Cut(arg, "=")
 		if !inline {
 			i++
-			if i == len(args) || args[i] == "--" || isEnvFlag(args[i]) {
+			if i == len(args) || isEnvFlag(args[i]) {
 				return "", nil, fmt.Errorf("%s requires an environment name; use %s=NAME for a literal flag name", arg, arg)
 			}
 			value = args[i]
 		}
 		if strings.TrimSpace(value) == "" {
 			return "", nil, fmt.Errorf("-e/--env requires a nonblank environment name")
+		}
+		if name != "" && name != value {
+			return "", nil, fmt.Errorf("conflicting environment selectors %q and %q", name, value)
 		}
 		name = value
 	}

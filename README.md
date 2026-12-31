@@ -22,11 +22,11 @@ A new installation starts on `prod` (`wss://studio.micepad.co/terminal`). `dev` 
 
 For server commands and `version`, the first applicable setting wins:
 
-1. One explicit `-e NAME`, `--env NAME`, `-e=NAME` or `--env=NAME`, anywhere before `--`.
-2. `MICEPAD_URL`, for example `MICEPAD_URL=ws://localhost:3000/terminal micepad version`.
+1. `-e NAME`, `--env NAME`, `-e=NAME` or `--env=NAME`, anywhere before `--`. Repeated selectors must name the same environment.
+2. A nonempty `MICEPAD_URL`, for example `MICEPAD_URL=ws://localhost:3000/terminal micepad version`.
 3. The active environment in `~/.micepad/config.json`.
 
-Names are exact. Use the `=` form for names that look like selectors. Unknown names and invalid WebSocket URLs fail instead of falling back to production. The CLI passes `--` and literal arguments through to the server, but rejects selector syntax after `--` to avoid silently changing servers.
+Names are exact. Use the `=` form for names that look like selectors. Unknown names and invalid WebSocket URLs fail instead of falling back to production. The CLI forwards `--` and literal arguments such as `groups show -- -e`. A selector with a value after `--` is rejected to avoid silently changing servers.
 
 `micepad configure` prompts for the active environment’s saved URL. Use `micepad -e dev configure --url ws://localhost:3000/terminal` to replace a saved URL without switching, even if the old URL is invalid. `MICEPAD_URL` does not change which entry you edit.
 
