@@ -111,7 +111,7 @@ func ParseTarget(name, raw string) (Target, error) {
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil ||
-		strings.Contains(raw, "#") || strings.IndexFunc(raw, unicode.IsSpace) >= 0 {
+		strings.Contains(raw, "#") || strings.IndexFunc(u.Host, unicode.IsSpace) >= 0 {
 		return Target{}, fmt.Errorf("invalid server URL for %q: expected a ws:// or wss:// URL", name)
 	}
 	host := u.Hostname()
@@ -119,7 +119,7 @@ func ParseTarget(name, raw string) (Target, error) {
 		(strings.Contains(host, ":") && !strings.HasPrefix(u.Host, "[")) {
 		return Target{}, fmt.Errorf("invalid server host for %q", name)
 	}
-	if _, err := url.QueryUnescape(u.RawQuery); err != nil {
+	if _, err := url.QueryUnescape(u.RawQuery); err != nil || strings.IndexFunc(u.RawQuery, unicode.IsSpace) >= 0 {
 		return Target{}, fmt.Errorf("invalid server URL query for %q", name)
 	}
 	if port := u.Port(); port != "" {

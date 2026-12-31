@@ -39,7 +39,6 @@ func run(args []string) error {
 		command = args[0]
 	}
 
-	var cfg *config.Config
 	var target config.Target
 	override, set := os.LookupEnv("MICEPAD_URL")
 	switch {
@@ -48,16 +47,21 @@ func run(args []string) error {
 	case name == "" && set && command != "configure" && command != "env":
 		target, err = config.ParseTarget("MICEPAD_URL override", override)
 	default:
+		var cfg *config.Config
 		cfg, err = config.Load()
 		if err != nil {
 			return err
 		}
-		// Keep env management available even when the active target is broken.
-		if name != "" {
-			target, err = cfg.Target(name)
-		} else if command != "env" {
-			target, err = cfg.Target(cfg.CurrentEnv)
+		if command == "env" {
+			return handleEnv(cfg, name, args[1:])
 		}
+		if name == "" {
+			name = cfg.CurrentEnv
+		}
+		if command == "configure" {
+			return handleConfigure(cfg, name, args[1:])
+		}
+		target, err = cfg.Target(name)
 	}
 	if err != nil {
 		return err
@@ -73,10 +77,6 @@ func run(args []string) error {
 			fmt.Printf("Storage: %s\n", config.Dir())
 		}
 		return nil
-	case "configure":
-		return handleConfigure(cfg, target, args[1:])
-	case "env":
-		return handleEnv(cfg, name, args[1:])
 	case "update":
 		handleUpdate()
 		return nil
@@ -144,6 +144,11 @@ var errEnvUsage = errors.New(`Usage:
   micepad env use NAME       Switch active environment`)
 
 func handleEnv(cfg *config.Config, selector string, args []string) error {
+	if selector != "" {
+		if _, err := cfg.Target(selector); err != nil {
+			return err
+		}
+	}
 	if len(args) == 0 || len(args) == 1 && (args[0] == "list" || args[0] == "ls") {
 		fmt.Print(cfg.FormatEnvList())
 		return nil
@@ -189,14 +194,21 @@ func handleEnv(cfg *config.Config, selector string, args []string) error {
 	return nil
 }
 
-func handleConfigure(cfg *config.Config, target config.Target, args []string) error {
+func handleConfigure(cfg *config.Config, name string, args []string) error {
 	var raw string
 	interactive := len(args) == 0
 	switch {
 	case len(args) == 2 && args[0] == "--url":
+		if _, err := cfg.Lookup(name); err != nil {
+			return err
+		}
 		raw = args[1]
 	case interactive:
-		fmt.Printf("Server URL for %q [%s]: ", target.Name, target.URL)
+		target, err := cfg.Target(name)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Server URL for %q [%s]: ", name, target.URL)
 		input, err := bufio.NewReader(os.Stdin).ReadString('\n')
 		if err != nil && err != io.EOF {
 			return err
@@ -206,7 +218,7 @@ func handleConfigure(cfg *config.Config, target config.Target, args []string) er
 		return fmt.Errorf("usage: micepad configure [--url URL]")
 	}
 	if !interactive || raw != "" {
-		if err := cfg.SetURL(target.Name, raw); err != nil {
+		if err := cfg.SetURL(name, raw); err != nil {
 			return err
 		}
 	}
@@ -216,7 +228,7 @@ func handleConfigure(cfg *config.Config, target config.Target, args []string) er
 	if interactive {
 		fmt.Printf("Configuration saved to %s\n", config.Path())
 	} else {
-		fmt.Printf("URL for %q set to %s\n", target.Name, raw)
+		fmt.Printf("URL for %q set to %s\n", name, raw)
 	}
 	return nil
 }

@@ -28,7 +28,9 @@ For server commands and `version`, the first applicable setting wins:
 
 Names are exact. Use the `=` form for names that look like selectors. Unknown names and invalid WebSocket URLs fail instead of falling back to production. The CLI passes `--` and literal arguments through to the server, but rejects selector syntax after `--` to avoid silently changing servers.
 
-`micepad configure` prompts for the saved URL of the active environment. Use `micepad -e dev configure --url ws://localhost:3000/terminal` to edit a specific entry without switching. `MICEPAD_URL` does not change which entry you edit. To recover a broken selection, list environments, switch with `micepad env use NAME` or add/replace a URL with `micepad env add NAME URL`. `micepad env remove NAME` removes an inactive custom entry or restores an overridden built-in to its original URL.
+`micepad configure` prompts for the active environment’s saved URL. Use `micepad -e dev configure --url ws://localhost:3000/terminal` to replace a saved URL without switching, even if the old URL is invalid. `MICEPAD_URL` does not change which entry you edit.
+
+To fix a broken selection, switch with `micepad env use NAME` or set a URL with `micepad env add NAME URL`. `micepad env remove NAME` removes an inactive custom entry or restores an inactive built-in to its original URL.
 
 ## Discover server commands
 
