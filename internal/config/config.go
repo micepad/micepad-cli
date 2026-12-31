@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -37,13 +38,68 @@ var builtins = map[string]Environment{
 	"dev":   {URL: "ws://localhost:3000/terminal"},
 }
 
+// Unmarshal calls this for each occurrence, including null. Only absence
+// permits a default; repeated settings must agree on the decoded value.
+type setting struct {
+	key   string
+	value string
+	set   bool
+}
+
+func (s *setting) UnmarshalJSON(data []byte) error {
+	var value string
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	if s.set && s.value != value {
+		return fmt.Errorf("conflicting values for %s", s.key)
+	}
+	s.value, s.set = value, true
+	return nil
+}
+
+type savedEnvironments map[string]Environment
+
+func (envs savedEnvironments) define(name, raw string) error {
+	if env, exists := envs[name]; exists && env.URL != raw {
+		return fmt.Errorf("conflicting URLs for environment %q", name)
+	}
+	envs[name] = Environment{URL: raw}
+	return nil
+}
+
+// Decoding directly into a map would discard earlier entries for the same name.
+func (envs savedEnvironments) UnmarshalJSON(data []byte) error {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if start, _ := d.Token(); start != json.Delim('{') {
+		return fmt.Errorf("expected an environments object")
+	}
+	for d.More() {
+		key, _ := d.Token()
+		name := key.(string)
+		entry := struct {
+			URL setting `json:"url"`
+		}{URL: setting{key: "url"}}
+		if err := d.Decode(&entry); err != nil {
+			return fmt.Errorf("environment %q: %w", name, err)
+		}
+		if err := envs.define(name, entry.URL.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func Load() (*Config, error) {
-	// Only omitted fields can default to prod. Explicit null or blank targets must not.
 	file := &struct {
-		CurrentEnv   json.RawMessage        `json:"current_env"`
-		LegacyURL    json.RawMessage        `json:"url"`
-		Environments map[string]Environment `json:"environments"`
-	}{Environments: maps.Clone(builtins)}
+		CurrentEnv   setting           `json:"current_env"`
+		LegacyURL    setting           `json:"url"`
+		Environments savedEnvironments `json:"environments"`
+	}{
+		CurrentEnv:   setting{key: "current_env"},
+		LegacyURL:    setting{key: "url"},
+		Environments: make(savedEnvironments),
+	}
 	data, err := os.ReadFile(Path())
 	if err == nil {
 		if err := json.Unmarshal(data, &file); err != nil {
@@ -52,22 +108,15 @@ func Load() (*Config, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
-	if file == nil || file.Environments == nil {
+	if file == nil {
 		return nil, fmt.Errorf("invalid configuration in %s", Path())
 	}
-	var legacy string
-	if file.LegacyURL != nil {
-		if err := json.Unmarshal(file.LegacyURL, &legacy); err != nil {
-			return nil, fmt.Errorf("invalid url in %s: %w", Path(), err)
-		}
-	}
-	cfg := &Config{Environments: file.Environments}
-	switch {
-	case file.CurrentEnv != nil:
-		if err := json.Unmarshal(file.CurrentEnv, &cfg.CurrentEnv); err != nil {
-			return nil, fmt.Errorf("invalid current_env in %s: %w", Path(), err)
-		}
-	case file.LegacyURL != nil:
+
+	cfg := &Config{CurrentEnv: "prod", Environments: maps.Clone(builtins)}
+	if file.CurrentEnv.set {
+		cfg.CurrentEnv = file.CurrentEnv.value
+	} else if file.LegacyURL.set {
+		legacy := file.LegacyURL.value
 		if strings.TrimSpace(legacy) == "" {
 			return nil, fmt.Errorf("invalid legacy url in %s", Path())
 		}
@@ -78,13 +127,11 @@ func Load() (*Config, error) {
 				break
 			}
 		}
-		if env, exists := cfg.Environments[cfg.CurrentEnv]; exists && env.URL != legacy {
-			return nil, fmt.Errorf("legacy url conflicts with environment %q in %s", cfg.CurrentEnv, Path())
+		if err := file.Environments.define(cfg.CurrentEnv, legacy); err != nil {
+			return nil, fmt.Errorf("legacy url in %s: %w", Path(), err)
 		}
-		cfg.Environments[cfg.CurrentEnv] = Environment{URL: legacy}
-	default:
-		cfg.CurrentEnv = "prod"
 	}
+	maps.Copy(cfg.Environments, file.Environments)
 	return cfg, nil
 }
 
