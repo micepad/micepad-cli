@@ -1,11 +1,9 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"os/exec"
@@ -16,7 +14,6 @@ import (
 
 	"github.com/micepad/micepad-cli/internal/config"
 	"github.com/micepad/micepad-cli/internal/terminalwire"
-	"golang.org/x/term"
 )
 
 var (
@@ -38,20 +35,30 @@ func printf(format string, args ...any) error {
 
 func run(args []string) error {
 	name, args, err := extractEnvFlag(args)
-	if err != nil {
-		return err
-	}
 	var command string
 	if len(args) > 0 {
 		command = args[0]
 	}
+	if err != nil {
+		if command == "configure" {
+			return fmt.Errorf("%w\n%s", err, configureUsage)
+		}
+		return err
+	}
 
-	if len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
+	help := len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help")
+	if command == "configure" {
+		if help && len(args) == 2 {
+			return printf("%s\n", configureUsage)
+		}
+		if len(args) != 3 || args[1] != "--url" || strings.TrimSpace(args[2]) == "" || strings.HasPrefix(args[2], "-") {
+			return errors.New(configureUsage)
+		}
+	}
+	if help {
 		switch command {
 		case "env":
 			return printf("%s\n", envUsage)
-		case "configure":
-			return printf("%s\n", configureUsage)
 		case "update":
 			return printf("%s\n", updateUsage)
 		case "-v", "--version", "version":
@@ -79,7 +86,13 @@ func run(args []string) error {
 			name = cfg.CurrentEnv
 		}
 		if command == "configure" {
-			return handleConfigure(cfg, name, args[1:])
+			if err := cfg.SetURL(name, args[2], false); err != nil {
+				return fmt.Errorf("%w\n%s", err, configureUsage)
+			}
+			if err := cfg.Save(); err != nil {
+				return err
+			}
+			return printf("URL for %q set to %s\n", name, args[2])
 		}
 		target, err = cfg.Target(name)
 	}
@@ -119,6 +132,7 @@ func run(args []string) error {
 
 func extractEnvFlag(args []string) (string, []string, error) {
 	var name string
+	var err error
 	remaining := make([]string, 0, len(args))
 	literal := false
 	for i := 0; i < len(args); i++ {
@@ -131,35 +145,42 @@ func extractEnvFlag(args []string) (string, []string, error) {
 			remaining = append(remaining, arg)
 			continue
 		}
+		// Stripping a selector here would turn "--url -e NAME URL" into a valid edit.
+		if len(remaining) == 2 && remaining[0] == "configure" && remaining[1] == "--url" {
+			return "", remaining, errors.New("--url requires a URL before any environment selector")
+		}
 		if !inline && i+1 == len(args) {
 			// A trailing bare flag can be a literal or the name in env use/rm.
 			if literal || len(remaining) == 2 && remaining[0] == "env" {
-				return name, append(remaining, arg), nil
+				return name, append(remaining, arg), err
 			}
-			return "", nil, fmt.Errorf("%s requires an environment name", arg)
+			return "", remaining, fmt.Errorf("%s requires an environment name", arg)
 		}
 		if literal {
-			return "", nil, fmt.Errorf("put the environment selector before --")
+			return "", remaining, fmt.Errorf("put the environment selector before --")
 		}
 		if !inline {
 			i++
 			value = args[i]
 		}
+		// Keep scanning past invalid leading selectors for command-specific usage.
 		if strings.TrimSpace(value) == "" {
-			return "", nil, fmt.Errorf("-e/--env requires a nonblank environment name")
-		}
-		if name != "" && name != value {
-			return "", nil, fmt.Errorf("conflicting environment selectors %q and %q", name, value)
+			err = errors.New("-e/--env requires a nonblank environment name")
+		} else if name != "" && name != value {
+			err = fmt.Errorf("conflicting environment selectors %q and %q", name, value)
 		}
 		name = value
 	}
-	return name, remaining, nil
+	return name, remaining, err
 }
 
 const (
 	updateUsage    = "Usage: micepad update\nCheck for and install updates."
-	configureUsage = "Usage: micepad configure [--url URL]"
-	envUsage       = `Usage:
+	configureUsage = `Usage: micepad configure --url URL
+Pass a ws:// or wss:// URL directly; configure does not read stdin.
+Edit the active environment or select an existing one with -e NAME.
+For a new environment, use 'micepad env add NAME URL'.`
+	envUsage = `Usage:
   micepad env [list|ls]      List environments (★ active)
   micepad env add NAME URL   Add or replace an environment
   micepad env remove NAME    Remove an inactive environment or built-in override (alias: rm)
@@ -213,44 +234,6 @@ func handleEnv(cfg *config.Config, selector string, args []string) error {
 		return err
 	}
 	return printf("%s\n", message)
-}
-
-func handleConfigure(cfg *config.Config, name string, args []string) error {
-	var raw string
-	fromStdin := len(args) == 0
-	switch {
-	case len(args) == 2 && args[0] == "--url":
-		raw = args[1]
-	case fromStdin:
-		target, err := cfg.Target(name)
-		if err != nil {
-			return err
-		}
-		if term.IsTerminal(int(os.Stdin.Fd())) {
-			if _, err := fmt.Fprintf(os.Stderr, "Server URL for %q [%s]: ", name, target.URL); err != nil {
-				return err
-			}
-		}
-		input, err := bufio.NewReader(os.Stdin).ReadString('\n')
-		if err != nil && err != io.EOF {
-			return err
-		}
-		raw = strings.TrimSpace(input)
-	default:
-		return errors.New(configureUsage)
-	}
-	if !fromStdin || raw != "" {
-		if err := cfg.SetURL(name, raw, false); err != nil {
-			return err
-		}
-	}
-	if err := cfg.Save(); err != nil {
-		return err
-	}
-	if fromStdin {
-		return printf("Configuration saved to %s\n", config.Path())
-	}
-	return printf("URL for %q set to %s\n", name, raw)
 }
 
 const (

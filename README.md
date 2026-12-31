@@ -18,7 +18,6 @@ Use `micepad update --help` (or `-h`) for local usage without running the update
 ```bash
 micepad env                     # List configured URLs; ★ marks the saved default
 micepad -e dev version          # Check a one-off target without connecting
-micepad env use dev             # Change the saved default
 ```
 
 A new installation starts on `prod` (`wss://studio.micepad.co/terminal`). `dev` and `alpha` are also seeded. Check the actual URLs with `micepad env`: any name can be reconfigured.
@@ -31,9 +30,9 @@ For server commands and `version`, the first applicable setting wins:
 
 Names are exact. For example, if an environment is named `-e`, both `-e -e` and `-e=-e` select it. Unknown names and invalid WebSocket URLs fail instead of falling back to production. The CLI forwards `--` and literal arguments such as `groups show -- -e`. A selector with a value after `--` is rejected to avoid silently changing servers.
 
-`micepad configure` prompts for the active environment’s saved URL. Use `micepad -e dev configure --url ws://localhost:3000/terminal` to replace a saved URL without switching, even if the old URL is invalid. `MICEPAD_URL` does not change which entry you edit.
+Use `micepad configure --url URL` to replace the active environment’s saved URL. Pass the URL directly after `--url`; `configure` no longer reads stdin. To repair another environment without switching, run `micepad -e dev configure --url ws://localhost:3000/terminal`. The old URL can be invalid. `MICEPAD_URL` does not change which entry you edit.
 
-To fix a broken selection, switch with `micepad env use NAME` or set a URL with `micepad env add NAME URL`. `micepad env remove NAME` removes an inactive custom entry or restores an inactive built-in to its original URL.
+To create a new environment, use `micepad env add NAME URL`. Switch to an existing environment with `micepad env use NAME` even if the saved selection is broken. `micepad env remove NAME` removes an inactive custom entry or restores an inactive built-in to its original URL.
 
 ## Discover server commands
 
