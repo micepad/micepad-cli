@@ -130,7 +130,7 @@ func ParseTarget(name, raw string) (Target, error) {
 	return Target{Name: name, URL: u}, nil
 }
 
-func (c *Config) Lookup(name string) (Environment, error) {
+func (c *Config) lookup(name string) (Environment, error) {
 	env, ok := c.Environments[name]
 	if !ok {
 		return Environment{}, fmt.Errorf("environment %q not found; run 'micepad env' to list environments", name)
@@ -139,14 +139,19 @@ func (c *Config) Lookup(name string) (Environment, error) {
 }
 
 func (c *Config) Target(name string) (Target, error) {
-	env, err := c.Lookup(name)
+	env, err := c.lookup(name)
 	if err != nil {
 		return Target{}, err
 	}
 	return ParseTarget(name, env.URL)
 }
 
-func (c *Config) SetURL(name, raw string) error {
+func (c *Config) SetURL(name, raw string, allowNew bool) error {
+	if !allowNew {
+		if _, err := c.lookup(name); err != nil {
+			return err
+		}
+	}
 	if _, err := ParseTarget(name, raw); err != nil {
 		return err
 	}
@@ -158,7 +163,7 @@ func (c *Config) RemoveEnv(name string) (string, error) {
 	if name == c.CurrentEnv {
 		return "", fmt.Errorf("cannot remove active environment %q — switch first with: micepad env use <name>", name)
 	}
-	env, err := c.Lookup(name)
+	env, err := c.lookup(name)
 	if err != nil {
 		return "", err
 	}

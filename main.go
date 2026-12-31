@@ -96,11 +96,6 @@ func run(args []string) error {
 	return nil
 }
 
-func isEnvFlag(arg string) bool {
-	key, _, _ := strings.Cut(arg, "=")
-	return key == "-e" || key == "--env"
-}
-
 func extractEnvFlag(args []string) (string, []string, error) {
 	var name string
 	remaining := make([]string, 0, len(args))
@@ -110,23 +105,23 @@ func extractEnvFlag(args []string) (string, []string, error) {
 		if arg == "--" {
 			literal = true
 		}
-		if !isEnvFlag(arg) {
+		key, value, inline := strings.Cut(arg, "=")
+		if key != "-e" && key != "--env" {
 			remaining = append(remaining, arg)
 			continue
 		}
-		_, value, inline := strings.Cut(arg, "=")
-		if literal {
-			// Only a trailing bare flag was literal in older clients.
-			if !inline && i+1 == len(args) {
+		if !inline && i+1 == len(args) {
+			// A trailing bare flag can be a literal or the name in env use/rm.
+			if literal || len(remaining) == 2 && remaining[0] == "env" {
 				return name, append(remaining, arg), nil
 			}
+			return "", nil, fmt.Errorf("%s requires an environment name", arg)
+		}
+		if literal {
 			return "", nil, fmt.Errorf("put the environment selector before --")
 		}
 		if !inline {
 			i++
-			if i == len(args) || isEnvFlag(args[i]) {
-				return "", nil, fmt.Errorf("%s requires an environment name; use %s=NAME for a literal flag name", arg, arg)
-			}
 			value = args[i]
 		}
 		if strings.TrimSpace(value) == "" {
@@ -147,12 +142,12 @@ var errEnvUsage = errors.New(`Usage:
   micepad env use NAME       Switch active environment`)
 
 func handleEnv(cfg *config.Config, selector string, args []string) error {
-	if selector != "" {
-		if _, err := cfg.Target(selector); err != nil {
-			return err
-		}
-	}
 	if len(args) == 0 || len(args) == 1 && (args[0] == "list" || args[0] == "ls") {
+		if selector != "" {
+			if _, err := cfg.Target(selector); err != nil {
+				return err
+			}
+		}
 		fmt.Print(cfg.FormatEnvList())
 		return nil
 	}
@@ -166,7 +161,7 @@ func handleEnv(cfg *config.Config, selector string, args []string) error {
 	var message string
 	switch {
 	case args[0] == "add" && len(args) == 3:
-		if err := cfg.SetURL(name, args[2]); err != nil {
+		if err := cfg.SetURL(name, args[2], selector == ""); err != nil {
 			return err
 		}
 		message = fmt.Sprintf("Added environment %q → %s", name, args[2])
@@ -202,9 +197,6 @@ func handleConfigure(cfg *config.Config, name string, args []string) error {
 	interactive := len(args) == 0
 	switch {
 	case len(args) == 2 && args[0] == "--url":
-		if _, err := cfg.Lookup(name); err != nil {
-			return err
-		}
 		raw = args[1]
 	case interactive:
 		target, err := cfg.Target(name)
@@ -221,7 +213,7 @@ func handleConfigure(cfg *config.Config, name string, args []string) error {
 		return fmt.Errorf("usage: micepad configure [--url URL]")
 	}
 	if !interactive || raw != "" {
-		if err := cfg.SetURL(name, raw); err != nil {
+		if err := cfg.SetURL(name, raw, false); err != nil {
 			return err
 		}
 	}
