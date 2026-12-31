@@ -275,10 +275,10 @@ main() {
 
   echo ""
   echo "  Next steps:"
+  echo "    $(bold "micepad env")            List configured environments"
+  echo "    $(bold "micepad version")        Check the selected server"
   echo "    $(bold "micepad login")          Authenticate with Micepad"
-  echo "    $(bold "micepad help")           See all commands"
-  echo "    $(bold "micepad events list")    List your events"
-  echo "    $(bold "micepad env")            Switch environments (prod/alpha/dev)"
+  echo "    $(bold "micepad help")           See available server commands"
   echo "    $(bold "micepad update")         Update to the latest version"
   echo ""
 }
