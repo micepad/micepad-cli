@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -152,18 +153,28 @@ type Target struct {
 	URL  *url.URL
 }
 
+func validHost(u *url.URL) bool {
+	host := u.Hostname()
+	if host == "" || strings.HasSuffix(u.Host, ":") ||
+		strings.ContainsAny(host, `[]<>"`) || strings.IndexFunc(host, unicode.IsSpace) >= 0 {
+		return false
+	}
+	if strings.HasPrefix(u.Host, "[") {
+		ip, err := netip.ParseAddr(host)
+		return err == nil && ip.Is6()
+	}
+	return !strings.Contains(host, ":") && !strings.HasPrefix(host, ".") && !strings.Contains(host, "..")
+}
+
 func ParseTarget(name, raw string) (Target, error) {
 	if strings.TrimSpace(name) == "" {
 		return Target{}, fmt.Errorf("environment name cannot be blank")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil ||
-		strings.Contains(raw, "#") || strings.IndexFunc(u.Host, unicode.IsSpace) >= 0 {
+	if err != nil || (u.Scheme != "ws" && u.Scheme != "wss") || u.User != nil || strings.Contains(raw, "#") {
 		return Target{}, fmt.Errorf("invalid server URL for %q: expected a ws:// or wss:// URL", name)
 	}
-	host := u.Hostname()
-	if strings.Trim(host, ".") == "" || strings.HasSuffix(u.Host, ":") ||
-		(strings.Contains(host, ":") && !strings.HasPrefix(u.Host, "[")) {
+	if !validHost(u) {
 		return Target{}, fmt.Errorf("invalid server host for %q", name)
 	}
 	if _, err := url.QueryUnescape(u.RawQuery); err != nil || strings.IndexFunc(u.RawQuery, unicode.IsSpace) >= 0 {
