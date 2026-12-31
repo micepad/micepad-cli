@@ -41,17 +41,12 @@ type Client struct {
 }
 
 // Connect establishes a WebSocket connection to a Terminalwire server.
-func Connect(wsURL, programName, programVersion string) (*Client, error) {
-	u, err := url.Parse(wsURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid URL: %w", err)
-	}
-
-	authority := u.Host
+func Connect(wsURL *url.URL, programName, programVersion string) (*Client, error) {
+	authority := wsURL.Host
 	homeDir, _ := os.UserHomeDir()
 	storagePath := filepath.Join(homeDir, ".micepad", "authorities", authority, "storage")
 
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("websocket connect: %w", err)
 	}
