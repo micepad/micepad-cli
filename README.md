@@ -10,6 +10,8 @@ curl -fsSL https://github.com/micepad/micepad-cli/releases/latest/download/insta
 
 The installer verifies the binary checksum and sets up your PATH (macOS/Linux, amd64/arm64). Run `micepad update` to check for and install updates. `micepad --version` (`-v`) prints the build; `micepad version` also shows the effective target and local paths. Neither checks for updates.
 
+Use `micepad update --help` (or `-h`) for local usage without running the updater. The same flags work for `configure`, `env`, and `version`. `micepad help` still asks the selected server.
+
 ## Choose a server
 
 ```bash

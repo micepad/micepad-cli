@@ -15,6 +15,7 @@ import (
 
 	"github.com/micepad/micepad-cli/internal/config"
 	"github.com/micepad/micepad-cli/internal/terminalwire"
+	"golang.org/x/term"
 )
 
 var (
@@ -29,6 +30,11 @@ func main() {
 	}
 }
 
+func printf(format string, args ...any) error {
+	_, err := fmt.Printf(format, args...)
+	return err
+}
+
 func run(args []string) error {
 	name, args, err := extractEnvFlag(args)
 	if err != nil {
@@ -37,6 +43,19 @@ func run(args []string) error {
 	var command string
 	if len(args) > 0 {
 		command = args[0]
+	}
+
+	if len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help") {
+		switch command {
+		case "env":
+			return printf("%s\n", envUsage)
+		case "configure":
+			return printf("%s\n", configureUsage)
+		case "update":
+			return printf("%s\n", updateUsage)
+		case "-v", "--version", "version":
+			return printf("Usage: micepad version (build and target) or micepad --version, -v (build only)\n")
+		}
 	}
 
 	var target config.Target
@@ -69,15 +88,17 @@ func run(args []string) error {
 
 	switch command {
 	case "-v", "--version", "version":
-		fmt.Printf("micepad %s (%s)\n", version, commit)
+		if err := printf("micepad %s (%s)\n", version, commit); err != nil {
+			return err
+		}
 		if command == "version" {
-			fmt.Printf("Env:     %s\n", target.Name)
-			fmt.Printf("Server:  %s\n", target.URL)
-			fmt.Printf("Config:  %s\n", config.Path())
-			fmt.Printf("Storage: %s\n", config.Dir())
+			return printf("Env:     %s\nServer:  %s\nConfig:  %s\nStorage: %s\n", target.Name, target.URL, config.Path(), config.Dir())
 		}
 		return nil
 	case "update":
+		if len(args) != 1 {
+			return errors.New(updateUsage)
+		}
 		handleUpdate()
 		return nil
 	}
@@ -135,11 +156,15 @@ func extractEnvFlag(args []string) (string, []string, error) {
 	return name, remaining, nil
 }
 
-var errEnvUsage = errors.New(`Usage:
+const (
+	updateUsage    = "Usage: micepad update\nCheck for and install updates."
+	configureUsage = "Usage: micepad configure [--url URL]"
+	envUsage       = `Usage:
   micepad env [list|ls]      List environments (★ active)
   micepad env add NAME URL   Add or replace an environment
   micepad env remove NAME    Remove an inactive environment or built-in override (alias: rm)
-  micepad env use NAME       Switch active environment`)
+  micepad env use NAME       Switch active environment`
+)
 
 func handleEnv(cfg *config.Config, selector string, args []string) error {
 	if len(args) == 0 || len(args) == 1 && (args[0] == "list" || args[0] == "ls") {
@@ -148,11 +173,10 @@ func handleEnv(cfg *config.Config, selector string, args []string) error {
 				return err
 			}
 		}
-		fmt.Print(cfg.FormatEnvList())
-		return nil
+		return printf("%s", cfg.FormatEnvList())
 	}
 	if len(args) < 2 {
-		return errEnvUsage
+		return errors.New(envUsage)
 	}
 	name := args[1]
 	if selector != "" && selector != name {
@@ -183,36 +207,39 @@ func handleEnv(cfg *config.Config, selector string, args []string) error {
 		cfg.CurrentEnv = name
 		message = fmt.Sprintf("Switched to %q → %s", name, target.URL)
 	default:
-		return errEnvUsage
+		return errors.New(envUsage)
 	}
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	fmt.Println(message)
-	return nil
+	return printf("%s\n", message)
 }
 
 func handleConfigure(cfg *config.Config, name string, args []string) error {
 	var raw string
-	interactive := len(args) == 0
+	fromStdin := len(args) == 0
 	switch {
 	case len(args) == 2 && args[0] == "--url":
 		raw = args[1]
-	case interactive:
+	case fromStdin:
 		target, err := cfg.Target(name)
 		if err != nil {
 			return err
 		}
-		fmt.Printf("Server URL for %q [%s]: ", name, target.URL)
+		if term.IsTerminal(int(os.Stdin.Fd())) {
+			if _, err := fmt.Fprintf(os.Stderr, "Server URL for %q [%s]: ", name, target.URL); err != nil {
+				return err
+			}
+		}
 		input, err := bufio.NewReader(os.Stdin).ReadString('\n')
 		if err != nil && err != io.EOF {
 			return err
 		}
 		raw = strings.TrimSpace(input)
 	default:
-		return fmt.Errorf("usage: micepad configure [--url URL]")
+		return errors.New(configureUsage)
 	}
-	if !interactive || raw != "" {
+	if !fromStdin || raw != "" {
 		if err := cfg.SetURL(name, raw, false); err != nil {
 			return err
 		}
@@ -220,12 +247,10 @@ func handleConfigure(cfg *config.Config, name string, args []string) error {
 	if err := cfg.Save(); err != nil {
 		return err
 	}
-	if interactive {
-		fmt.Printf("Configuration saved to %s\n", config.Path())
-	} else {
-		fmt.Printf("URL for %q set to %s\n", name, raw)
+	if fromStdin {
+		return printf("Configuration saved to %s\n", config.Path())
 	}
-	return nil
+	return printf("URL for %q set to %s\n", name, raw)
 }
 
 const (
