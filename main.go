@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -99,8 +100,7 @@ func run(args []string) error {
 		if len(args) != 1 {
 			return errors.New(updateUsage)
 		}
-		handleUpdate()
-		return nil
+		return handleUpdate()
 	}
 
 	client, err := terminalwire.Connect(target.URL, "micepad", version)
@@ -307,52 +307,70 @@ func getLatestVersion() (string, error) {
 	return matches[1], nil
 }
 
-func handleUpdate() {
-	fmt.Printf("Current version: %s (%s)\n", version, commit)
+func handleUpdate() error {
+	if err := printf("Current version: %s (%s)\n", version, commit); err != nil {
+		return err
+	}
 
 	if version != "dev" {
-		fmt.Println("Checking for updates...")
+		if err := printf("Checking for updates...\n"); err != nil {
+			return err
+		}
 		latest, err := getLatestVersion()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Could not check latest version: %v\n", err)
-			fmt.Fprintln(os.Stderr, "Proceeding with update anyway...")
+			if _, err := fmt.Fprintf(os.Stderr, "Could not check latest version: %v\nProceeding with update anyway...\n", err); err != nil {
+				return err
+			}
 		} else if !isNewer(latest, version) {
-			fmt.Printf("Already up to date (v%s)\n", version)
-			updateSkill()
-			return
-		} else {
-			fmt.Printf("New version available: v%s → v%s\n", version, latest)
+			if err := printf("Already up to date (v%s)\n", version); err != nil {
+				return err
+			}
+			return updateSkill()
+		} else if err := printf("New version available: v%s → v%s\n", version, latest); err != nil {
+			return err
 		}
 	}
 
-	cmd := exec.Command("bash", "-c", fmt.Sprintf("curl -fsSL %s | bash", installScript))
+	download := exec.Command("curl", "-fsSL", installScript)
+	download.Stderr = os.Stderr
+	script, err := download.Output()
+	if err != nil {
+		return fmt.Errorf("download installer: %w", err)
+	}
+	if len(bytes.TrimSpace(script)) == 0 {
+		return errors.New("downloaded installer is empty")
+	}
+
+	cmd := exec.Command("bash")
+	cmd.Stdin = bytes.NewReader(script)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Update failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("update failed: %w", err)
 	}
+	return nil
 }
 
-func updateSkill() {
+func updateSkill() error {
 	output, err := exec.Command("npx", "-y", "skills", "check").CombinedOutput()
 	if err != nil {
-		return
+		return nil
 	}
 
 	if !strings.Contains(string(output), "update(s) available") {
-		fmt.Println("Skills already up to date.")
-		return
+		return printf("Skills already up to date.\n")
 	}
 
-	fmt.Println("Updating Micepad skills for Claude Code...")
+	if err := printf("Updating Micepad skills for Claude Code...\n"); err != nil {
+		return err
+	}
 	cmd := exec.Command("npx", "-y", "skills", "update")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "Skill update skipped (non-critical)")
+		_, err = fmt.Fprintln(os.Stderr, "Skill update skipped (non-critical)")
+		return err
 	}
+	return nil
 }

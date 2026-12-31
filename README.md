@@ -5,7 +5,8 @@ A [Terminalwire](https://terminalwire.com) client for [Micepad](https://micepad.
 ## Install and update
 
 ```bash
-curl -fsSL https://github.com/micepad/micepad-cli/releases/latest/download/install.sh | bash
+installer=$(curl -fsSL https://github.com/micepad/micepad-cli/releases/latest/download/install.sh) &&
+  [[ $installer =~ [^[:space:]] ]] && bash <<< "$installer"
 ```
 
 The installer verifies the binary checksum and sets up your PATH (macOS/Linux, amd64/arm64). Run `micepad update` to check for and install updates. `micepad --version` (`-v`) prints the build; `micepad version` also shows the effective target and local paths. Neither checks for updates.
