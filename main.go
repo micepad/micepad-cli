@@ -1,7 +1,8 @@
 package main
 
 import (
-	"bufio"
+	"bytes"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -21,261 +22,218 @@ var (
 )
 
 func main() {
-	// Handle local flags (before connecting to server)
-	if len(os.Args) > 1 && (os.Args[1] == "--version" || os.Args[1] == "-v") {
-		fmt.Printf("micepad %s (%s)\n", version, commit)
-		return
-	}
-
-	// Extract -e/--env flag from anywhere in the args.
-	envOverride, args := extractEnvFlag(os.Args[1:])
-
-	// Handle local commands (before connecting to server)
-	if len(args) > 0 {
-		switch args[0] {
-		case "version":
-			handleVersion()
-			return
-		case "configure":
-			handleConfigure(args[1:])
-			return
-		case "update":
-			handleUpdate()
-			return
-		case "env":
-			handleEnv(args[1:])
-			return
-		}
-	}
-
-	var wsURL string
-	if envOverride != "" {
-		wsURL = config.ResolveURLForEnv(envOverride)
-	} else {
-		wsURL = config.ResolveURL()
-	}
-
-	client, err := terminalwire.Connect(wsURL, "micepad", version)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Connection failed: %v\n", err)
-		fmt.Fprintf(os.Stderr, "Server: %s\n", wsURL)
-		if envOverride != "" {
-			fmt.Fprintf(os.Stderr, "Environment: %s\n", envOverride)
-		}
-		fmt.Fprintf(os.Stderr, "Run 'micepad env' to see available environments.\n")
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, "Error:", err)
 		os.Exit(1)
 	}
+}
 
+func printf(format string, args ...any) error {
+	_, err := fmt.Printf(format, args...)
+	return err
+}
+
+func run(args []string) error {
+	name, args, err := extractEnvFlag(args)
+	var command string
+	if len(args) > 0 {
+		command = args[0]
+	}
+	if err != nil {
+		if command == "configure" {
+			return fmt.Errorf("%w\n%s", err, configureUsage)
+		}
+		return err
+	}
+
+	help := len(args) > 1 && (args[1] == "help" || args[1] == "-h" || args[1] == "--help")
+	if command == "configure" {
+		if help && len(args) == 2 {
+			return printf("%s\n", configureUsage)
+		}
+		if len(args) != 3 || args[1] != "--url" || strings.TrimSpace(args[2]) == "" || strings.HasPrefix(args[2], "-") {
+			return errors.New(configureUsage)
+		}
+	}
+	if help {
+		switch command {
+		case "env":
+			return printf("%s\n", envUsage)
+		case "update":
+			return printf("%s\n", updateUsage)
+		case "-v", "--version", "version":
+			return printf("Usage: micepad version (build and target) or micepad --version, -v (build only)\n")
+		}
+	}
+
+	var target config.Target
+	override := os.Getenv("MICEPAD_URL")
+	switch {
+	case name == "" && (command == "-v" || command == "--version" || command == "update"):
+		// These local commands don't need a server or a config file.
+	case name == "" && override != "" && command != "configure" && command != "env":
+		target, err = config.ParseTarget("MICEPAD_URL override", override)
+	default:
+		var cfg *config.Config
+		cfg, err = config.Load()
+		if err != nil {
+			return err
+		}
+		if command == "env" {
+			return handleEnv(cfg, name, args[1:])
+		}
+		if name == "" {
+			name = cfg.CurrentEnv
+		}
+		if command == "configure" {
+			if err := cfg.SetURL(name, args[2], false); err != nil {
+				return fmt.Errorf("%w\n%s", err, configureUsage)
+			}
+			if err := cfg.Save(); err != nil {
+				return err
+			}
+			return printf("URL for %q set to %s\n", name, args[2])
+		}
+		target, err = cfg.Target(name)
+	}
+	if err != nil {
+		return err
+	}
+
+	switch command {
+	case "-v", "--version", "version":
+		if err := printf("micepad %s (%s)\n", version, commit); err != nil {
+			return err
+		}
+		if command == "version" {
+			return printf("Env:     %s\nServer:  %s\nConfig:  %s\nStorage: %s\n", target.Name, target.URL, config.Path(), config.Dir())
+		}
+		return nil
+	case "update":
+		if len(args) != 1 {
+			return errors.New(updateUsage)
+		}
+		return handleUpdate()
+	}
+
+	client, err := terminalwire.Connect(target.URL, "micepad", version)
+	if err != nil {
+		return fmt.Errorf("connection failed: %w\nServer: %s\nEnvironment: %s\nRun 'micepad env' to see available environments.", err, target.URL, target.Name)
+	}
 	status, err := client.Run(args)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
+		return err
 	}
-	os.Exit(status)
+	if status != 0 {
+		os.Exit(status)
+	}
+	return nil
 }
 
-// extractEnvFlag pulls -e NAME or --env NAME from the argument list
-// and returns the env name plus the remaining args.
-func extractEnvFlag(args []string) (string, []string) {
-	var envName string
+func extractEnvFlag(args []string) (string, []string, error) {
+	var name string
+	var err error
 	remaining := make([]string, 0, len(args))
-
+	literal := false
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
-
-		// --env=NAME or -e=NAME
-		if strings.HasPrefix(arg, "--env=") {
-			envName = strings.TrimPrefix(arg, "--env=")
+		if arg == "--" {
+			literal = true
+		}
+		key, value, inline := strings.Cut(arg, "=")
+		if key != "-e" && key != "--env" {
+			remaining = append(remaining, arg)
 			continue
 		}
-		if strings.HasPrefix(arg, "-e=") {
-			envName = strings.TrimPrefix(arg, "-e=")
-			continue
+		// Stripping a selector here would turn "--url -e NAME URL" into a valid edit.
+		if len(remaining) == 2 && remaining[0] == "configure" && remaining[1] == "--url" {
+			return "", remaining, errors.New("--url requires a URL before any environment selector")
 		}
-
-		// --env NAME or -e NAME
-		if (arg == "--env" || arg == "-e") && i+1 < len(args) {
-			envName = args[i+1]
-			i++ // skip next arg
-			continue
-		}
-
-		remaining = append(remaining, arg)
-	}
-
-	return envName, remaining
-}
-
-func handleEnv(args []string) {
-	if len(args) == 0 {
-		handleEnvList()
-		return
-	}
-
-	switch args[0] {
-	case "list", "ls":
-		handleEnvList()
-	case "add":
-		handleEnvAdd(args[1:])
-	case "remove", "rm":
-		handleEnvRemove(args[1:])
-	case "use":
-		handleEnvUse(args[1:])
-	default:
-		fmt.Fprintf(os.Stderr, "Unknown env command: %s\n", args[0])
-		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "Usage:")
-		fmt.Fprintln(os.Stderr, "  micepad env              List environments")
-		fmt.Fprintln(os.Stderr, "  micepad env add NAME URL Add an environment")
-		fmt.Fprintln(os.Stderr, "  micepad env remove NAME  Remove an environment")
-		fmt.Fprintln(os.Stderr, "  micepad env use NAME     Switch active environment")
-		os.Exit(1)
-	}
-}
-
-func handleEnvList() {
-	cfg := config.Load()
-	fmt.Print(cfg.FormatEnvList())
-}
-
-func handleEnvAdd(args []string) {
-	if len(args) < 2 {
-		fmt.Fprintln(os.Stderr, "Usage: micepad env add NAME URL")
-		fmt.Fprintln(os.Stderr, "")
-		fmt.Fprintln(os.Stderr, "Example:")
-		fmt.Fprintln(os.Stderr, "  micepad env add staging wss://staging.example.com/terminal")
-		os.Exit(1)
-	}
-
-	name, url := args[0], args[1]
-	cfg := config.Load()
-
-	if err := cfg.AddEnv(name, url); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-
-	if err := cfg.Save(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
-		os.Exit(1)
-	}
-
-	fmt.Printf("Added environment %q → %s\n", name, url)
-}
-
-func handleEnvRemove(args []string) {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: micepad env remove NAME")
-		os.Exit(1)
-	}
-
-	name := args[0]
-	cfg := config.Load()
-
-	if err := cfg.RemoveEnv(name); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-
-	if err := cfg.Save(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
-		os.Exit(1)
-	}
-
-	fmt.Printf("Removed environment %q\n", name)
-}
-
-func handleEnvUse(args []string) {
-	if len(args) < 1 {
-		fmt.Fprintln(os.Stderr, "Usage: micepad env use NAME")
-		os.Exit(1)
-	}
-
-	name := args[0]
-	cfg := config.Load()
-
-	if err := cfg.UseEnv(name); err != nil {
-		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
-		os.Exit(1)
-	}
-
-	if err := cfg.Save(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
-		os.Exit(1)
-	}
-
-	env := cfg.Environments[name]
-	fmt.Printf("Switched to %q → %s\n", name, env.URL)
-}
-
-func handleConfigure(args []string) {
-	cfg := config.Load()
-	envName := cfg.CurrentEnv
-
-	// Handle --url flag for non-interactive URL setting (updates current env).
-	for i, arg := range args {
-		if arg == "--url" && i+1 < len(args) {
-			url := args[i+1]
-			cfg.Environments[envName] = config.Environment{URL: url}
-			if err := cfg.Save(); err != nil {
-				fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
-				os.Exit(1)
+		if !inline && i+1 == len(args) {
+			// A trailing bare flag can be a literal or the name in env use/rm.
+			if literal || len(remaining) == 2 && remaining[0] == "env" {
+				return name, append(remaining, arg), err
 			}
-			fmt.Printf("URL for %q set to %s\n", envName, url)
-			return
+			return "", remaining, fmt.Errorf("%s requires an environment name", arg)
 		}
+		if literal {
+			return "", remaining, fmt.Errorf("put the environment selector before --")
+		}
+		if !inline {
+			i++
+			value = args[i]
+		}
+		// Keep scanning past invalid leading selectors for command-specific usage.
+		if strings.TrimSpace(value) == "" {
+			err = errors.New("-e/--env requires a nonblank environment name")
+		} else if name != "" && name != value {
+			err = fmt.Errorf("conflicting environment selectors %q and %q", name, value)
+		}
+		name = value
 	}
+	return name, remaining, err
+}
 
-	// Interactive configuration — update the current env's URL.
-	currentURL := config.ResolveURL()
-	reader := bufio.NewReader(os.Stdin)
+const (
+	updateUsage    = "Usage: micepad update\nCheck for and install updates."
+	configureUsage = `Usage: micepad configure --url URL
+Pass a ws:// or wss:// URL directly; configure does not read stdin.
+Edit the active environment or select an existing one with -e NAME.
+For a new environment, use 'micepad env add NAME URL'.`
+	envUsage = `Usage:
+  micepad env [list|ls]      List environments (★ active)
+  micepad env add NAME URL   Add or replace an environment
+  micepad env remove NAME    Remove an inactive environment or built-in override (alias: rm)
+  micepad env use NAME       Switch active environment`
+)
 
-	fmt.Printf("Server URL for %q [%s]: ", envName, currentURL)
-	input, _ := reader.ReadString('\n')
-	input = strings.TrimSpace(input)
-
-	if input != "" {
-		cfg.Environments[envName] = config.Environment{URL: input}
+func handleEnv(cfg *config.Config, selector string, args []string) error {
+	if len(args) == 0 || len(args) == 1 && (args[0] == "list" || args[0] == "ls") {
+		if selector != "" {
+			if _, err := cfg.Target(selector); err != nil {
+				return err
+			}
+		}
+		return printf("%s", cfg.FormatEnvList())
 	}
-
+	if len(args) < 2 {
+		return errors.New(envUsage)
+	}
+	name := args[1]
+	if selector != "" && selector != name {
+		return fmt.Errorf("environment selector %q conflicts with %q", selector, name)
+	}
+	var message string
+	switch {
+	case args[0] == "add" && len(args) == 3:
+		if err := cfg.SetURL(name, args[2], selector == ""); err != nil {
+			return err
+		}
+		message = fmt.Sprintf("Added environment %q → %s", name, args[2])
+	case (args[0] == "remove" || args[0] == "rm") && len(args) == 2:
+		restored, err := cfg.RemoveEnv(name)
+		if err != nil {
+			return err
+		}
+		if restored != "" {
+			message = fmt.Sprintf("Removed override for %q; restored %s", name, restored)
+		} else {
+			message = fmt.Sprintf("Removed environment %q", name)
+		}
+	case args[0] == "use" && len(args) == 2:
+		target, err := cfg.Target(name)
+		if err != nil {
+			return err
+		}
+		cfg.CurrentEnv = name
+		message = fmt.Sprintf("Switched to %q → %s", name, target.URL)
+	default:
+		return errors.New(envUsage)
+	}
 	if err := cfg.Save(); err != nil {
-		fmt.Fprintf(os.Stderr, "Error saving config: %v\n", err)
-		os.Exit(1)
+		return err
 	}
-	fmt.Printf("Configuration saved to %s\n", config.Path())
-}
-
-func handleVersion() {
-	cfg := config.Load()
-	fmt.Printf("micepad %s (%s)\n", version, commit)
-	fmt.Printf("Env:     %s\n", cfg.CurrentEnv)
-	fmt.Printf("Server:  %s\n", config.ResolveURL())
-	fmt.Printf("Config:  %s\n", config.Path())
-	fmt.Printf("Storage: %s\n", config.Dir())
-
-	if version != "dev" {
-		if latest, err := getLatestVersion(); err == nil && isNewer(latest, version) {
-			fmt.Printf("\nUpdate available: v%s → v%s\n", version, latest)
-			fmt.Println("Run 'micepad update' to upgrade.")
-		}
-	}
-
-	checkSkillUpdates()
-}
-
-func checkSkillUpdates() {
-	if _, err := exec.LookPath("npx"); err != nil {
-		return
-	}
-	cmd := exec.Command("npx", "-y", "skills", "check")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return
-	}
-	if strings.Contains(string(output), "update(s) available") {
-		fmt.Println("\nSkill updates available.")
-		fmt.Println("Run 'micepad update' to upgrade.")
-	}
+	return printf("%s\n", message)
 }
 
 const (
@@ -332,58 +290,70 @@ func getLatestVersion() (string, error) {
 	return matches[1], nil
 }
 
-func handleUpdate() {
-	fmt.Printf("Current version: %s (%s)\n", version, commit)
+func handleUpdate() error {
+	if err := printf("Current version: %s (%s)\n", version, commit); err != nil {
+		return err
+	}
 
 	if version != "dev" {
-		fmt.Println("Checking for updates...")
+		if err := printf("Checking for updates...\n"); err != nil {
+			return err
+		}
 		latest, err := getLatestVersion()
 		if err != nil {
-			fmt.Fprintf(os.Stderr, "Could not check latest version: %v\n", err)
-			fmt.Fprintln(os.Stderr, "Proceeding with update anyway...")
+			if _, err := fmt.Fprintf(os.Stderr, "Could not check latest version: %v\nProceeding with update anyway...\n", err); err != nil {
+				return err
+			}
 		} else if !isNewer(latest, version) {
-			fmt.Printf("Already up to date (v%s)\n", version)
-			updateSkill()
-			return
-		} else {
-			fmt.Printf("New version available: v%s → v%s\n", version, latest)
+			if err := printf("Already up to date (v%s)\n", version); err != nil {
+				return err
+			}
+			return updateSkill()
+		} else if err := printf("New version available: v%s → v%s\n", version, latest); err != nil {
+			return err
 		}
 	}
 
-	cmd := exec.Command("bash", "-c", fmt.Sprintf("curl -fsSL %s | bash", installScript))
+	download := exec.Command("curl", "-fsSL", installScript)
+	download.Stderr = os.Stderr
+	script, err := download.Output()
+	if err != nil {
+		return fmt.Errorf("download installer: %w", err)
+	}
+	if len(bytes.TrimSpace(script)) == 0 {
+		return errors.New("downloaded installer is empty")
+	}
+
+	cmd := exec.Command("bash")
+	cmd.Stdin = bytes.NewReader(script)
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
-	cmd.Stdin = os.Stdin
-
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "Update failed: %v\n", err)
-		os.Exit(1)
+		return fmt.Errorf("update failed: %w", err)
 	}
+	return nil
 }
 
-func updateSkill() {
-	if _, err := exec.LookPath("npx"); err != nil {
-		return
-	}
-
-	// Check if skill updates are available
-	check := exec.Command("npx", "-y", "skills", "check")
-	output, err := check.CombinedOutput()
+func updateSkill() error {
+	output, err := exec.Command("npx", "-y", "skills", "check").CombinedOutput()
 	if err != nil {
-		return
+		return nil
 	}
 
 	if !strings.Contains(string(output), "update(s) available") {
-		fmt.Println("Skills already up to date.")
-		return
+		return printf("Skills already up to date.\n")
 	}
 
-	fmt.Println("Updating Micepad skills for Claude Code...")
+	if err := printf("Updating Micepad skills for Claude Code...\n"); err != nil {
+		return err
+	}
 	cmd := exec.Command("npx", "-y", "skills", "update")
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr
 
 	if err := cmd.Run(); err != nil {
-		fmt.Fprintln(os.Stderr, "Skill update skipped (non-critical)")
+		_, err = fmt.Fprintln(os.Stderr, "Skill update skipped (non-critical)")
+		return err
 	}
+	return nil
 }

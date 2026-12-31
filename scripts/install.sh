@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # install.sh — Install micepad CLI
 #
-# Usage:
-#   curl -fsSL https://micepad.co/install-cli | bash
+# Usage: bash install.sh
 #
 # Options (via environment):
 #   MICEPAD_BIN_DIR     Where to install binary (default: ~/.local/bin)
@@ -19,12 +18,12 @@ if [[ -z "${NO_COLOR:-}" ]] && [[ -t 1 ]]; then
   bold()  { printf '\033[1m%s\033[0m' "$1"; }
   green() { printf '\033[32m%s\033[0m' "$1"; }
   red()   { printf '\033[31m%s\033[0m' "$1"; }
-  dim()   { printf '\033[2m%s\033[0m' "$1"; }
+  dim()   { printf '\033[2m%s\033[0m\n' "$1"; }
 else
   bold()  { printf '%s' "$1"; }
   green() { printf '%s' "$1"; }
   red()   { printf '%s' "$1"; }
-  dim()   { printf '%s' "$1"; }
+  dim()   { printf '%s\n' "$1"; }
 fi
 
 info()  { echo "  $(green "✓") $1"; }
@@ -63,7 +62,8 @@ detect_platform() {
 
 get_latest_version() {
   local url version
-  url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest" 2>/dev/null) || true
+  url=$(curl -fsSL -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest") \
+    || error "Could not determine latest version"
   version="${url##*/}"
   version="${version#v}"
   if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
@@ -177,10 +177,14 @@ install_skill() {
     return
   fi
 
+  if [[ ! -t 1 ]]; then
+    dim "  Skipped skill install (interactive terminal required)"
+    return
+  fi
+
   step "Installing Micepad skill for Claude Code..."
-  # Use < /dev/tty so the interactive agent-selection prompt works
-  # even when this script is piped from curl (curl ... | bash)
-  if npx -y skills add micepad/skills -g < /dev/tty 2>/dev/null; then
+  # The script may be on stdin. Redirect stderr before opening the optional tty.
+  if npx -y skills add micepad/skills -g 2>/dev/null < /dev/tty; then
     # Remove find-skills that gets bundled by the skills CLI
     rm -rf "$HOME/.claude/skills/find-skills" 2>/dev/null
     info "Micepad skills installed (use /micepad or /micepad-admin in Claude Code)"
@@ -195,7 +199,7 @@ show_banner() {
 
   if [[ "$cols" -ge 40 ]]; then
     local c1="" c2="" c3="" c4="" c5="" c6="" b="" r=""
-    if [[ -z "${NO_COLOR:-}" ]] && [[ -t 1 ]]; then
+    if [[ -z "${NO_COLOR:-}" ]]; then
       c1=$'\033[38;2;255;107;107m'  # Red
       c2=$'\033[38;2;255;200;120m'  # Light orange
       c3=$'\033[38;2;255;217;61m'   # Yellow
@@ -230,7 +234,7 @@ show_banner() {
 }
 
 main() {
-  show_banner
+  [[ -t 1 ]] && show_banner
 
   if ! command -v curl &>/dev/null; then
     error "curl is required but not installed"
@@ -273,12 +277,13 @@ main() {
   verify_install
   install_skill
 
+  [[ -t 1 ]] || return 0
   echo ""
   echo "  Next steps:"
+  echo "    $(bold "micepad env")            List configured environments"
+  echo "    $(bold "micepad version")        Check the selected server"
   echo "    $(bold "micepad login")          Authenticate with Micepad"
-  echo "    $(bold "micepad help")           See all commands"
-  echo "    $(bold "micepad events list")    List your events"
-  echo "    $(bold "micepad env")            Switch environments (prod/alpha/dev)"
+  echo "    $(bold "micepad help")           See available server commands"
   echo "    $(bold "micepad update")         Update to the latest version"
   echo ""
 }

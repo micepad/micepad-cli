@@ -56,11 +56,16 @@ func (c *Client) handleResource(msg Message) error {
 // stdout / stderr — identical logic, different file descriptor
 func (c *Client) handleIO(w *os.File, name, command string, params map[string]interface{}) error {
 	data, _ := params["data"].(string)
+	var err error
 	switch command {
 	case "print":
-		fmt.Fprint(w, data)
+		_, err = fmt.Fprint(w, data)
 	case "print_line":
-		fmt.Fprintln(w, data)
+		_, err = fmt.Fprintln(w, data)
+	}
+	if err != nil {
+		c.outputErr = err
+		return c.fail(name, err.Error())
 	}
 	return c.succeed(name, nil)
 }
@@ -128,9 +133,13 @@ func (c *Client) handlePrompt(command string) error {
 		return c.succeed("stdin", line)
 	case "read_password":
 		pw, err := term.ReadPassword(int(os.Stdin.Fd()))
-		fmt.Println() // newline after hidden input
 		if err != nil {
 			return c.fail("stdin", err.Error())
+		}
+		if term.IsTerminal(int(os.Stderr.Fd())) {
+			if _, err := fmt.Fprintln(os.Stderr); err != nil {
+				c.outputErr = err
+			}
 		}
 		return c.succeed("stdin", string(pw))
 	default:

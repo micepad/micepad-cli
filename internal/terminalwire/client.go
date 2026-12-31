@@ -38,20 +38,16 @@ type Client struct {
 	programVersion string
 	stdinReader    *bufio.Reader
 	stdinMode      stdinMode
+	outputErr      error
 }
 
 // Connect establishes a WebSocket connection to a Terminalwire server.
-func Connect(wsURL, programName, programVersion string) (*Client, error) {
-	u, err := url.Parse(wsURL)
-	if err != nil {
-		return nil, fmt.Errorf("invalid URL: %w", err)
-	}
-
-	authority := u.Host
+func Connect(wsURL *url.URL, programName, programVersion string) (*Client, error) {
+	authority := wsURL.Host
 	homeDir, _ := os.UserHomeDir()
 	storagePath := filepath.Join(homeDir, ".micepad", "authorities", authority, "storage")
 
-	conn, _, err := websocket.DefaultDialer.Dial(wsURL, nil)
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL.String(), nil)
 	if err != nil {
 		return nil, fmt.Errorf("websocket connect: %w", err)
 	}
@@ -89,6 +85,9 @@ func (c *Client) Run(args []string) (int, error) {
 			status, ok := wireInt(msg["status"], 255)
 			if !ok {
 				return 0, fmt.Errorf("exit status must be an integer from 0 to 255")
+			}
+			if status == 0 {
+				return 0, c.outputErr
 			}
 			return status, nil
 		default:
