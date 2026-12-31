@@ -252,30 +252,6 @@ func handleVersion() {
 	fmt.Printf("Server:  %s\n", config.ResolveURL())
 	fmt.Printf("Config:  %s\n", config.Path())
 	fmt.Printf("Storage: %s\n", config.Dir())
-
-	if version != "dev" {
-		if latest, err := getLatestVersion(); err == nil && isNewer(latest, version) {
-			fmt.Printf("\nUpdate available: v%s → v%s\n", version, latest)
-			fmt.Println("Run 'micepad update' to upgrade.")
-		}
-	}
-
-	checkSkillUpdates()
-}
-
-func checkSkillUpdates() {
-	if _, err := exec.LookPath("npx"); err != nil {
-		return
-	}
-	cmd := exec.Command("npx", "-y", "skills", "check")
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return
-	}
-	if strings.Contains(string(output), "update(s) available") {
-		fmt.Println("\nSkill updates available.")
-		fmt.Println("Run 'micepad update' to upgrade.")
-	}
 }
 
 const (
@@ -362,13 +338,7 @@ func handleUpdate() {
 }
 
 func updateSkill() {
-	if _, err := exec.LookPath("npx"); err != nil {
-		return
-	}
-
-	// Check if skill updates are available
-	check := exec.Command("npx", "-y", "skills", "check")
-	output, err := check.CombinedOutput()
+	output, err := exec.Command("npx", "-y", "skills", "check").CombinedOutput()
 	if err != nil {
 		return
 	}
