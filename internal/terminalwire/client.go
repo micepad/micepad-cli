@@ -38,6 +38,7 @@ type Client struct {
 	programVersion string
 	stdinReader    *bufio.Reader
 	stdinMode      stdinMode
+	outputErr      error
 }
 
 // Connect establishes a WebSocket connection to a Terminalwire server.
@@ -84,6 +85,9 @@ func (c *Client) Run(args []string) (int, error) {
 			status, ok := wireInt(msg["status"], 255)
 			if !ok {
 				return 0, fmt.Errorf("exit status must be an integer from 0 to 255")
+			}
+			if status == 0 {
+				return 0, c.outputErr
 			}
 			return status, nil
 		default:
